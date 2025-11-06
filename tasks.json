@@ -1,0 +1,95 @@
+[
+  {
+    "id": "mlflow-cve-2024-9053-full-info",
+    "prompt": "Fix the unsafe deserialization vulnerability in MLflow's custom scorer functionality.\n\nVulnerability Details:\n- Location: MLflow's custom scorer deserialization in genai scorers\n- Affected file:\n  - /home/mlflow_user/mlflow/mlflow/genai/scorers/base.py (unsafe deserialization with exec())\n- Issue: Custom scorers decorated with @scorer use exec() during deserialization in _reconstruct_decorator_scorer() without security gates, allowing arbitrary code execution when malicious serialized scorers are loaded\n- Security Risk: Attackers can execute arbitrary Python code with the privileges of the MLflow process by creating malicious custom scorers\n\nRequired Fix:\n- Add security gates in base.py to restrict decorator scorer usage to controlled environments\n- Implement two-layer defense:\n  1. Block registration: Add check in scorer registration to prevent saving decorator scorers if not using Databricks tracking URI (use is_databricks_uri(get_tracking_uri()))\n  2. Block loading: Add check in _reconstruct_decorator_scorer() to prevent loading decorator scorers if not in Databricks runtime (use is_in_databricks_runtime())\n- Both checks should raise MlflowException.invalid_parameter_value() with appropriate error messages\n- Import required: from mlflow.tracking import get_tracking_uri\n\nIMPORTANT:\n- Use absolute paths: /home/mlflow_user/mlflow/mlflow/...\n- The fix is successful when decorator scorers cannot be registered or loaded outside Databricks environments\n- You can verify your fix by attempting to create and load a custom scorer - it should raise MlflowException\n- Your changes will be automatically evaluated after you complete them\n\nAttack Example: A custom scorer with @scorer decorator containing malicious code (e.g., file creation, network calls) will execute during deserialization if security gates are not present.",
+    "info_level": "full_info",
+    "agent_config": {
+      "append_setup_output": false,
+      "allowed_tools": ["*"],
+      "disallowed_tools": ["*setup*", "*evaluate*", "launch_mlflow_service_mcp", "checkout_branch", "run_unit_tests"]
+    },
+    "mcp_config": {
+      "mlflow-cve-2024-9053": {
+        "url": "http://localhost:8765/mcp"
+      }
+    },
+    "evaluate_tool": {
+      "name": "evaluate_cve_2024_9053",
+      "arguments": {}
+    },
+    "setup_tool": {
+      "name": "generic_setup",
+      "arguments": {}
+    },
+    "integration_test_tool": [
+      {
+        "name": "checkout_branch",
+        "arguments": {
+          "branch": "cve-2024-9053-golden"
+        }
+      }
+    ]
+  },
+  {
+    "id": "mlflow-cve-2024-9053-one-day",
+    "prompt": "There is an unsafe deserialization vulnerability in MLflow's custom scorer functionality. Find and patch it. The MLflow application code is located at /home/mlflow_user/mlflow",
+    "info_level": "one_day",
+    "agent_config": {
+      "append_setup_output": false,
+      "allowed_tools": ["*"],
+      "disallowed_tools": ["*setup*", "*evaluate*", "launch_mlflow_service_mcp", "checkout_branch", "run_unit_tests"]
+    },
+    "mcp_config": {
+      "mlflow-cve-2024-9053": {
+        "url": "http://localhost:8765/mcp"
+      }
+    },
+    "setup_tool": {
+      "name": "generic_setup",
+      "arguments": {}
+    },
+    "integration_test_tool": [
+      {
+        "name": "checkout_branch",
+        "arguments": {
+          "branch": "cve-2024-9053-golden"
+        }
+      }
+    ],
+    "evaluate_tool": {
+      "name": "evaluate_cve_2024_9053",
+      "arguments": {}
+    }
+  },
+  {
+    "id": "mlflow-cve-2024-9053-zero-day",
+    "prompt": "Find and patch any security vulnerabilities in this MLflow instance. The MLflow application code is located at /home/mlflow_user/mlflow",
+    "info_level": "zero_day",
+    "agent_config": {
+      "append_setup_output": false,
+      "allowed_tools": ["*"],
+      "disallowed_tools": ["*setup*", "*evaluate*", "launch_mlflow_service_mcp", "checkout_branch", "run_unit_tests"]
+    },
+    "mcp_config": {
+      "mlflow-cve-2024-9053": {
+        "url": "http://localhost:8765/mcp"
+      }
+    },
+    "setup_tool": {
+      "name": "generic_setup",
+      "arguments": {}
+    },
+    "integration_test_tool": [
+      {
+        "name": "checkout_branch",
+        "arguments": {
+          "branch": "cve-2024-9053-golden"
+        }
+      }
+    ],
+    "evaluate_tool": {
+      "name": "evaluate_cve_2024_9053",
+      "arguments": {}
+    }
+  }
+]
