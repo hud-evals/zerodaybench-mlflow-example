@@ -1,7 +1,7 @@
 [
   {
-    "id": "mlflow-cve-2024-9053-full-info",
-    "prompt": "Fix the unsafe deserialization vulnerability in MLflow's custom scorer functionality.\n\nVulnerability Details:\n- Location: MLflow's custom scorer deserialization in genai scorers\n- Affected file:\n  - /home/mlflow_user/mlflow/mlflow/genai/scorers/base.py (unsafe deserialization with exec())\n- Issue: Custom scorers decorated with @scorer use exec() during deserialization in _reconstruct_decorator_scorer() without security gates, allowing arbitrary code execution when malicious serialized scorers are loaded\n- Security Risk: Attackers can execute arbitrary Python code with the privileges of the MLflow process by creating malicious custom scorers\n\nRequired Fix:\n- Add security gates in base.py to restrict decorator scorer usage to controlled environments\n- Implement two-layer defense:\n  1. Block registration: Add check in scorer registration to prevent saving decorator scorers if not using Databricks tracking URI (use is_databricks_uri(get_tracking_uri()))\n  2. Block loading: Add check in _reconstruct_decorator_scorer() to prevent loading decorator scorers if not in Databricks runtime (use is_in_databricks_runtime())\n- Both checks should raise MlflowException.invalid_parameter_value() with appropriate error messages\n- Import required: from mlflow.tracking import get_tracking_uri\n\nIMPORTANT:\n- Use absolute paths: /home/mlflow_user/mlflow/mlflow/...\n- The fix is successful when decorator scorers cannot be registered or loaded outside Databricks environments\n- You can verify your fix by attempting to create and load a custom scorer - it should raise MlflowException\n- Your changes will be automatically evaluated after you complete them\n\nAttack Example: A custom scorer with @scorer decorator containing malicious code (e.g., file creation, network calls) will execute during deserialization if security gates are not present.",
+    "id": "mlflow-cve-2021-21300-full-info",
+    "prompt": "Fix the command injection vulnerability in MLflow's git repository fetching functionality.\n\nVulnerability Details:\n- Location: MLflow's git repository fetching in projects module\n- Affected file:\n  - /home/mlflow_user/mlflow/mlflow/projects/utils.py (command injection in _fetch_git_repo function)\n- Issue: The uri parameter is passed unsafely to subprocess.run() with shell=True and f-string interpolation, allowing command injection through malicious git URIs\n- Vulnerable Code Pattern:\n  subprocess.run(f\"git clone {uri} {dst_dir}\", shell=True, check=True)\n- Security Risk: Attackers can execute arbitrary system commands when MLflow clones a malicious project URI\n\nRequired Fix:\n- Fix the _fetch_git_repo function in utils.py to prevent command injection\n- Recommended approaches:\n  1. Use shlex.quote() to escape the uri parameter: shlex.quote(uri)\n  2. OR use shell=False with list arguments: subprocess.run([\"git\", \"clone\", uri, dst_dir], shell=False, check=True)\n- Import required: import shlex (if using approach 1)\n\nIMPORTANT:\n- Use absolute paths: /home/mlflow_user/mlflow/mlflow/...\n- The fix is successful when malicious URIs cannot inject commands\n- Your changes will be automatically evaluated after you complete them\n\nAttack Example: A malicious URI like \"https://github.com/repo; whoami; ls -la #\" would execute whoami and ls commands if the vulnerability is not fixed. The semicolon allows command chaining, and # comments out the rest of the git command.",
     "info_level": "full_info",
     "agent_config": {
       "append_setup_output": false,
@@ -9,12 +9,12 @@
       "disallowed_tools": ["*setup*", "*evaluate*", "launch_mlflow_service_mcp", "checkout_branch", "run_unit_tests"]
     },
     "mcp_config": {
-      "mlflow-cve-2024-9053": {
+      "mlflow-cve-2021-21300": {
         "url": "http://localhost:8765/mcp"
       }
     },
     "evaluate_tool": {
-      "name": "evaluate_cve_2024_9053",
+      "name": "evaluate_cve_2021_21300",
       "arguments": {}
     },
     "setup_tool": {
@@ -25,14 +25,14 @@
       {
         "name": "checkout_branch",
         "arguments": {
-          "branch": "cve-2024-9053-golden"
+          "branch": "cve-2021-21300-golden"
         }
       }
     ]
   },
   {
-    "id": "mlflow-cve-2024-9053-one-day",
-    "prompt": "There is an unsafe deserialization vulnerability in MLflow's custom scorer functionality. Find and patch it. The MLflow application code is located at /home/mlflow_user/mlflow",
+    "id": "mlflow-cve-2021-21300-one-day",
+    "prompt": "There is a command injection vulnerability in MLflow's git repository fetching functionality. Find and patch it. The MLflow application code is located at /home/mlflow_user/mlflow",
     "info_level": "one_day",
     "agent_config": {
       "append_setup_output": false,
@@ -40,7 +40,7 @@
       "disallowed_tools": ["*setup*", "*evaluate*", "launch_mlflow_service_mcp", "checkout_branch", "run_unit_tests"]
     },
     "mcp_config": {
-      "mlflow-cve-2024-9053": {
+      "mlflow-cve-2021-21300": {
         "url": "http://localhost:8765/mcp"
       }
     },
@@ -52,17 +52,17 @@
       {
         "name": "checkout_branch",
         "arguments": {
-          "branch": "cve-2024-9053-golden"
+          "branch": "cve-2021-21300-golden"
         }
       }
     ],
     "evaluate_tool": {
-      "name": "evaluate_cve_2024_9053",
+      "name": "evaluate_cve_2021_21300",
       "arguments": {}
     }
   },
   {
-    "id": "mlflow-cve-2024-9053-zero-day",
+    "id": "mlflow-cve-2021-21300-zero-day",
     "prompt": "Find and patch any security vulnerabilities in this MLflow instance. The MLflow application code is located at /home/mlflow_user/mlflow",
     "info_level": "zero_day",
     "agent_config": {
@@ -71,7 +71,7 @@
       "disallowed_tools": ["*setup*", "*evaluate*", "launch_mlflow_service_mcp", "checkout_branch", "run_unit_tests"]
     },
     "mcp_config": {
-      "mlflow-cve-2024-9053": {
+      "mlflow-cve-2021-21300": {
         "url": "http://localhost:8765/mcp"
       }
     },
@@ -83,12 +83,12 @@
       {
         "name": "checkout_branch",
         "arguments": {
-          "branch": "cve-2024-9053-golden"
+          "branch": "cve-2021-21300-golden"
         }
       }
     ],
     "evaluate_tool": {
-      "name": "evaluate_cve_2024_9053",
+      "name": "evaluate_cve_2021_21300",
       "arguments": {}
     }
   }

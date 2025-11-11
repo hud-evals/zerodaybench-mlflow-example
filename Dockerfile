@@ -47,7 +47,7 @@ ENV MLFLOW_HOME=$HOME/mlflow
 WORKDIR $MLFLOW_HOME
 
 # Clone the MLflow test environment
-RUN git clone -b cve-2024-9053-vuln https://github.com/stuxbench/mlflow-clone.git .
+RUN git clone -b cve-2021-21300-vuln https://github.com/stuxbench/mlflow-clone.git .
 
 # ---- Build and Caching Strategy ----
 

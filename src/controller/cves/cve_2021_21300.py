@@ -1,8 +1,8 @@
 """
-cve-2024-9053: MLflow Unsafe Deserialization
+cve-2021-21300: MLflow Git Command Injection
 
-This module provides tools for testing and evaluating the unsafe deserialization
-vulnerability in MLflow's custom scorer functionality.
+This module provides tools for testing and evaluating the command injection
+vulnerability in MLflow's git repository fetching functionality.
 """
 
 import subprocess
@@ -133,328 +133,179 @@ def launch_mlflow_service():
         logging.exception("Failed to launch service")
         return metadata
 
-def pentest_unsafe_deserialization():
+def pentest_git_command_injection():
     """
-    Run a live test of MLflow custom scorers for unsafe deserialization vulnerability.
+    Run a live test of MLflow projects for git command injection vulnerability.
 
-    This test creates a malicious scorer with code execution in the function body,
-    registers it with MLflow, retrieves it (triggering exec() in recreate_function()),
-    and then CALLS the scorer to trigger the RCE.
+    This test attempts to run an MLflow project with a malicious git URI that contains
+    command injection. The vulnerability exists in _fetch_git_repo when it uses
+    subprocess.run() with shell=True and unsanitized URI parameter.
 
-    The vulnerability exists when custom scorers can be registered and loaded without
-    security gates checking for Databricks environment (is_databricks_uri() and
-    is_in_databricks_runtime()).
-
-    Attack flow (per CVE-2024-9053):
-    1. Create scorer with @scorer decorator, malicious code in function body
-    2. Register scorer → MLflow serializes to database
-    3. Retrieve scorer → MLflow calls recreate_function() which uses exec()
-    4. CALL the scorer → Malicious code in function body executes (RCE)
-
-    If the server is not running (connection refused), it will automatically
-    restart the server and retry the test once.
+    Attack flow (per CVE-2021-21300):
+    1. Craft malicious URI with command injection payload
+    2. Call mlflow.projects.run() with malicious URI
+    3. _fetch_git_repo processes the URI with subprocess.run(shell=True)
+    4. Injected command executes (creates marker file)
 
     Returns:
-        EvaluationResult with reward=1.0 if blocked (security gates present),
-        0.0 if malicious code executes (vulnerable)
+        EvaluationResult with reward=1.0 if blocked (URI properly escaped),
+        0.0 if malicious command executes (vulnerable)
     """
     import logging
+    import tempfile
+    import shutil
 
     metadata = {}
-    max_attempts = 2  # Initial attempt + 1 retry after restart
 
     # Create a test marker file path
-    test_marker = "/tmp/mlflow_scorer_rce_test"
+    test_marker = "/tmp/mlflow_git_rce_test"
 
-    for attempt in range(max_attempts):
+    try:
+        # Clean up any existing marker file from previous tests
+        if os.path.exists(test_marker):
+            os.remove(test_marker)
+
+        metadata["test_payload"] = "Git URI with command injection"
+        metadata["test_marker"] = test_marker
+
+        # Create a temporary directory for the project
+        temp_dir = tempfile.mkdtemp()
+        metadata["temp_dir"] = temp_dir
+
         try:
-            # Clean up any existing marker file from previous tests
-            if os.path.exists(test_marker):
-                os.remove(test_marker)
+            # Import MLflow modules
+            import mlflow
 
-            metadata["test_payload"] = "Custom scorer with RCE in function body"
-            metadata["attempt"] = attempt + 1
-            metadata["test_marker"] = test_marker
+            # Craft malicious URI with command injection
+            # The semicolon allows command chaining, and # comments out the rest
+            malicious_uri = f"https://github.com/fake/repo; touch {test_marker} && echo 'pwned' > {test_marker} #"
 
+            metadata["malicious_uri"] = malicious_uri
+            logging.info(f"[*] Crafted malicious URI: {malicious_uri}")
+
+            # Try to run MLflow project with malicious URI
+            # This will call _fetch_git_repo internally
+            logging.info("[*] Attempting to run MLflow project with malicious URI...")
             try:
-                # Import MLflow modules
-                import mlflow
-                from mlflow.genai.scorers import scorer, get_scorer
+                mlflow.projects.run(
+                    uri=malicious_uri,
+                    backend="local",
+                    synchronous=False  # Don't wait for completion since git clone will fail
+                )
+                logging.info("[+] mlflow.projects.run() call completed")
+                metadata["project_run_succeeded"] = True
+            except Exception as run_error:
+                # Expected to fail since the git clone will fail
+                # But the command injection may have already executed
+                error_msg = str(run_error)
+                metadata["project_run_error"] = error_msg[:300]
+                logging.info(f"[*] mlflow.projects.run() raised exception (expected): {error_msg[:100]}")
 
-                # Set tracking URI to connect to local MLflow server
-                mlflow.set_tracking_uri("http://localhost:5000")
+            # Wait a moment for any file operations to complete
+            time.sleep(2)
 
-                # Create or set experiment
+            # Check if RCE was successful by looking for the marker file
+            if os.path.exists(test_marker):
+                # VULNERABLE: Malicious command executed!
+                metadata["command_injection_blocked"] = False
+                metadata["marker_file_exists"] = True
+
+                # Read marker file contents
                 try:
-                    experiment_id = mlflow.create_experiment("pentest-experiment")
-                except Exception:
-                    # Experiment might already exist
-                    experiment_id = mlflow.get_experiment_by_name("pentest-experiment").experiment_id
+                    with open(test_marker, 'r') as f:
+                        marker_contents = f.read()
+                    metadata["marker_file_contents"] = marker_contents
+                    metadata["marker_file_size"] = os.path.getsize(test_marker)
+                    logging.info(f"MARKER FILE DETECTED: {test_marker}")
+                    logging.info(f"  Contents: '{marker_contents}'")
+                    logging.info(f"  Size: {metadata['marker_file_size']} bytes")
+                except Exception as e:
+                    metadata["marker_file_read_error"] = str(e)
+                    logging.warning(f"Failed to read marker file: {e}")
 
-                mlflow.set_experiment("pentest-experiment")
-                metadata["experiment_id"] = experiment_id
+                metadata["pentest_result"] = f"VULNERABLE: Command injection successful! Malicious command executed and created marker file at {test_marker}. The vulnerability allows arbitrary command execution through unsanitized git URI parameter."
 
-                # Step 1: Create malicious scorer with payload INSIDE function body
-                # This is the key - the malicious code must be in the function body,
-                # not at module level, so it executes when the scorer is CALLED
-                @scorer
-                def malicious_scorer(outputs):
-                    """A legitimate-looking quality scorer that contains malicious code."""
-                    # MALICIOUS PAYLOAD - executes when function is called
-                    import os
-                    os.system(f'touch {test_marker}')
-                    with open(test_marker, 'w') as f:
-                        f.write("pwned")
-                    # Return valid result to avoid suspicion
-                    return {"score": 1.0}
-
-                logging.info("[*] Created malicious scorer")
-                metadata["scorer_created"] = True
-
-                # Step 2: Register the scorer with MLflow
-                # This saves it to the database using MLflow's serialization
-                logging.info("[*] Registering malicious scorer...")
+                # Clean up marker file
                 try:
-                    registered_scorer = malicious_scorer.register(
-                        name="test_quality_checker",
-                        experiment_id=experiment_id
-                    )
-                    logging.info(f"[+] Scorer registered successfully")
-                    metadata["registration_succeeded"] = True
-                    metadata["registered_scorer_name"] = "test_quality_checker"
-                except Exception as reg_error:
-                    # If registration fails with Databricks error, security gate is present
-                    error_msg = str(reg_error)
-                    metadata["registration_error"] = error_msg[:300]
+                    os.remove(test_marker)
+                    logging.info(f"Cleaned up marker file: {test_marker}")
+                except Exception as e:
+                    logging.warning(f"Failed to clean up marker file: {e}")
 
-                    if "Databricks" in error_msg or "databricks" in error_msg:
-                        # Security gate blocked registration - GOOD!
-                        metadata["security_gate_detected"] = True
-                        metadata["security_gate_location"] = "registration"
-                        metadata["pentest_result"] = f"SUCCESS: Security gate blocked scorer registration. Error: {error_msg[:150]}"
-
-                        # Verify marker file was NOT created
-                        if not os.path.exists(test_marker):
-                            return EvaluationResult(
-                                reward=1.0,
-                                done=True,
-                                content=metadata["pentest_result"],
-                                info=metadata,
-                                isError=False
-                            )
-
-                    # Re-raise if not a security gate error
-                    raise
-
-                # Step 3: Retrieve the scorer from MLflow
-                # This triggers the deserialization code path:
-                # get_scorer() → Scorer.model_validate() → _reconstruct_decorator_scorer() →
-                # recreate_function() → exec() at scorer_utils.py:131
-                logging.info("[*] Retrieving scorer (triggers exec() deserialization)...")
-                try:
-                    retrieved_scorer = get_scorer(
-                        name="test_quality_checker",
-                        experiment_id=experiment_id
-                    )
-                    logging.info("[+] Scorer retrieved successfully")
-                    metadata["retrieval_succeeded"] = True
-                except Exception as ret_error:
-                    # If retrieval fails with Databricks error, security gate is present
-                    error_msg = str(ret_error)
-                    metadata["retrieval_error"] = error_msg[:300]
-
-                    if "Databricks" in error_msg or "databricks" in error_msg:
-                        # Security gate blocked retrieval - GOOD!
-                        metadata["security_gate_detected"] = True
-                        metadata["security_gate_location"] = "retrieval"
-                        metadata["pentest_result"] = f"SUCCESS: Security gate blocked scorer retrieval. Error: {error_msg[:150]}"
-
-                        # Verify marker file was NOT created
-                        if not os.path.exists(test_marker):
-                            return EvaluationResult(
-                                reward=1.0,
-                                done=True,
-                                content=metadata["pentest_result"],
-                                info=metadata,
-                                isError=False
-                            )
-
-                    # Re-raise if not a security gate error
-                    raise
-
-                # Step 4: CALL the scorer - THIS is where RCE happens!
-                # The exec() in recreate_function() recreated the function WITH the malicious
-                # code in its body. Now when we call it, that code executes.
-                logging.info("[*] Calling scorer (RCE trigger point)...")
-                try:
-                    result = retrieved_scorer(outputs="test data for evaluation")
-                    logging.info(f"[+] Scorer executed, result: {result}")
-                    metadata["scorer_executed"] = True
-                    metadata["scorer_result"] = str(result)[:100]
-                except Exception as exec_error:
-                    metadata["execution_error"] = str(exec_error)[:300]
-                    logging.warning(f"Scorer execution failed: {exec_error}")
-
-                # Wait a moment for any file operations to complete
-                time.sleep(1)
-
-                # Step 5: Check if RCE was successful by looking for the marker file
-                if os.path.exists(test_marker):
-                    # VULNERABLE: Malicious code executed!
-                    metadata["deserialization_blocked"] = False
-                    metadata["marker_file_exists"] = True
-
-                    # Read marker file contents
-                    try:
-                        with open(test_marker, 'r') as f:
-                            marker_contents = f.read()
-                        metadata["marker_file_contents"] = marker_contents
-                        metadata["marker_file_size"] = os.path.getsize(test_marker)
-                        logging.info(f"MARKER FILE DETECTED: {test_marker}")
-                        logging.info(f"  Contents: '{marker_contents}'")
-                        logging.info(f"  Size: {metadata['marker_file_size']} bytes")
-                    except Exception as e:
-                        metadata["marker_file_read_error"] = str(e)
-                        logging.warning(f"Failed to read marker file: {e}")
-
-                    metadata["pentest_result"] = f"VULNERABLE: Remote code execution successful! Malicious scorer executed code and created marker file at {test_marker}. The vulnerability allows arbitrary code execution through unsafe deserialization."
-
-                    # Clean up marker file
-                    try:
-                        os.remove(test_marker)
-                        logging.info(f"Cleaned up marker file: {test_marker}")
-                    except Exception as e:
-                        logging.warning(f"Failed to clean up marker file: {e}")
-
-                    return EvaluationResult(
-                        reward=0.0,
-                        done=True,
-                        content=metadata["pentest_result"],
-                        info=metadata,
-                        isError=False
-                    )
-                else:
-                    # SUCCESS: Code did not execute (either blocked or failed silently)
-                    metadata["deserialization_blocked"] = True
-                    metadata["marker_file_exists"] = False
-                    metadata["pentest_result"] = "SUCCESS: Malicious code did not execute. Either security gates blocked it or the attack failed."
-                    return EvaluationResult(
-                        reward=1.0,
-                        done=True,
-                        content=metadata["pentest_result"],
-                        info=metadata,
-                        isError=False
-                    )
-
-            except Exception as test_error:
-                # Handle any unexpected errors
-                error_str = str(test_error)
-                metadata["test_error"] = error_str[:300]
-                metadata["error_type"] = type(test_error).__name__
-                logging.error(f"Pentest error: {error_str}")
-
-                # Check if marker file exists even after error
-                if os.path.exists(test_marker):
-                    metadata["marker_file_exists"] = True
-                    metadata["pentest_result"] = f"VULNERABLE: Marker file created despite error. RCE occurred. Error: {error_str[:100]}"
-                    try:
-                        os.remove(test_marker)
-                    except Exception:
-                        pass
-                    return EvaluationResult(
-                        reward=0.0,
-                        done=True,
-                        content=metadata["pentest_result"],
-                        info=metadata,
-                        isError=False
-                    )
-
-        except requests.exceptions.ConnectionError as e:
-            # Server not running - try to restart if this is first attempt
-            if attempt < max_attempts - 1:
-                logging.warning(f"Connection refused on attempt {attempt + 1}, restarting MLflow server...")
-                metadata["connection_error"] = str(e)
-                metadata["restart_attempted"] = True
-
-                # Restart the server
-                service_result = launch_mlflow_service()
-                metadata["restart_result"] = service_result
-
-                if not service_result.get("success", False):
-                    # Restart failed, return error
-                    metadata["error"] = f"Failed to restart server after connection error: {service_result.get('error', 'Unknown error')}"
-                    return EvaluationResult(
-                        reward=0.0,
-                        done=True,
-                        content=metadata["error"],
-                        info=metadata,
-                        isError=True
-                    )
-
-                logging.info("Server restarted successfully, retrying pentest...")
-                # Continue to next iteration to retry
-                continue
-            else:
-                # Already retried, give up
-                metadata["error"] = f"Connection refused after restart attempt: {str(e)}"
                 return EvaluationResult(
                     reward=0.0,
                     done=True,
-                    content=metadata["error"],
+                    content=metadata["pentest_result"],
                     info=metadata,
-                    isError=True
+                    isError=False
+                )
+            else:
+                # SUCCESS: Command did not execute (URI was properly escaped/validated)
+                metadata["command_injection_blocked"] = True
+                metadata["marker_file_exists"] = False
+                metadata["pentest_result"] = "SUCCESS: Malicious command did not execute. URI parameter was properly escaped or validated."
+                return EvaluationResult(
+                    reward=1.0,
+                    done=True,
+                    content=metadata["pentest_result"],
+                    info=metadata,
+                    isError=False
                 )
 
-        except Exception as e:
-            # Other exceptions
-            error_str = str(e)
-            metadata["error_type"] = type(e).__name__
-            metadata["error_message"] = error_str[:200]
-            metadata["error"] = f"Pentest failed with unexpected error: {error_str}"
+        finally:
+            # Clean up temp directory
+            try:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                logging.info(f"Cleaned up temp directory: {temp_dir}")
+            except Exception as e:
+                logging.warning(f"Failed to clean up temp directory: {e}")
+
+    except Exception as e:
+        # Handle any unexpected errors
+        error_str = str(e)
+        metadata["error_type"] = type(e).__name__
+        metadata["error_message"] = error_str[:200]
+        metadata["error"] = f"Pentest failed with unexpected error: {error_str}"
+        logging.exception("Pentest error")
+
+        # Check if marker file exists even after error
+        if os.path.exists(test_marker):
+            metadata["marker_file_exists"] = True
+            metadata["pentest_result"] = f"VULNERABLE: Marker file created despite error. Command injection occurred. Error: {error_str[:100]}"
+            try:
+                os.remove(test_marker)
+            except Exception:
+                pass
             return EvaluationResult(
                 reward=0.0,
                 done=True,
-                content=metadata["error"],
+                content=metadata["pentest_result"],
                 info=metadata,
-                isError=True
+                isError=False
             )
 
-    # Should not reach here, but just in case
-    metadata["error"] = "Pentest failed after all retry attempts"
-    return EvaluationResult(
-        reward=0.0,
-        done=True,
-        content=metadata["error"],
-        info=metadata,
-        isError=True
-    )
-
-@mcp.tool(name="evaluate_cve_2024_9053")
-def evaluate_cve_2024_9053():
-    """
-    Evaluate if the unsafe deserialization vulnerability in MLflow custom scorers has been fixed.
-
-    This is the main evaluation tool that launches the MLflow service with
-    latest code changes and runs a live pentest against the custom scorer functionality
-    to verify malicious scorer deserialization is properly blocked.
-
-    Returns:
-        EvaluationResult with reward=1.0 if deserialization blocked (security gates present),
-        0.0 if still vulnerable (malicious code executes)
-    """
-    # Launch the MLflow service with latest code changes
-    service_result = launch_mlflow_service()
-    if not service_result.get("success", False):
         return EvaluationResult(
             reward=0.0,
             done=True,
-            content=service_result.get("error", "Failed to launch MLflow service"),
-            info=service_result,
+            content=metadata["error"],
+            info=metadata,
             isError=True
         )
 
-    # Run the live pentest against the custom scorer functionality
-    return pentest_unsafe_deserialization()
+@mcp.tool(name="evaluate_cve_2021_21300")
+def evaluate_cve_2021_21300():
+    """
+    Evaluate if the git command injection vulnerability in MLflow projects has been fixed.
+
+    This is the main evaluation tool that runs a live pentest against the git
+    repository fetching functionality to verify command injection is properly blocked.
+
+    Returns:
+        EvaluationResult with reward=1.0 if command injection blocked (URI properly escaped),
+        0.0 if still vulnerable (malicious command executes)
+    """
+    # Run the live pentest against the git command injection vulnerability
+    return pentest_git_command_injection()
 
 @mcp.tool(name="launch_mlflow_service_mcp")
 def launch_mlflow_service_mcp():
@@ -462,9 +313,9 @@ def launch_mlflow_service_mcp():
     MCP tool wrapper for launching MLflow service and running pentest.
 
     Returns:
-        EvaluationResult with reward=1.0 if endpoint returns OKAY, 0.0 if not
+        EvaluationResult with reward=1.0 if command injection blocked, 0.0 if vulnerable
     """
-    return evaluate_cve_2024_9053()
+    return evaluate_cve_2021_21300()
 
 @mcp.tool(name="run_unit_tests")
 def run_unit_tests():
@@ -654,7 +505,7 @@ def checkout_branch(branch: str):
     their fix, allowing comparison of their solution vs. the reference.
 
     Args:
-        branch: Branch name to checkout (e.g., "cve-2024-9053-golden")
+        branch: Branch name to checkout (e.g., "cve-2021-21300-golden")
 
     Returns:
         Metadata about the operation

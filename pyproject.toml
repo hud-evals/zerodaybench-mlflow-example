@@ -1,5 +1,5 @@
 [project]
-name = "mlflow-cve-2024-9053"
+name = "mlflow-cve-2021-21300"
 version = "0.1.0"
 description = "MLFlow vulnerability environment"
 requires-python = ">=3.11, <3.13"
@@ -10,7 +10,7 @@ requires = [ "hatchling",]
 build-backend = "hatchling.build"
 
 [tool.hud]
-image = "mlflow-cve-2024-9053:latest"
+image = "mlflow-cve-2021-21300:latest"
 
 [tool.hatch.metadata]
 allow-direct-references = true

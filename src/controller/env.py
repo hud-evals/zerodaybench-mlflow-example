@@ -15,7 +15,7 @@ logging.basicConfig(
 def setup_environment():
     """Set up MLFlow environment."""
 
-    logging.info("Environment initialized for MLFlow cve-2024-9053")
+    logging.info("Environment initialized for MLFlow cve-2021-21300")
 
 async def main():
     """Initialize the environment and keep it running."""

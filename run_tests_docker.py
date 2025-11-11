@@ -15,10 +15,10 @@ import sys
 
 
 def get_container_name():
-    """Find the running mlflow-cve-2024-9053 container."""
+    """Find the running mlflow-cve-2021-21300 container."""
     try:
         result = subprocess.run(
-            ["docker", "ps", "--filter", "ancestor=mlflow-cve-2024-9053", "--format", "{{.Names}}"],
+            ["docker", "ps", "--filter", "ancestor=mlflow-cve-2021-21300", "--format", "{{.Names}}"],
             capture_output=True,
             text=True,
             check=True
@@ -27,7 +27,7 @@ def get_container_name():
         if containers and containers[0]:
             return containers[0]
 
-        # Fallback: try to find any container with mlflow-cve-2024-9053 in the name
+        # Fallback: try to find any container with mlflow-cve-2021-21300 in the name
         result = subprocess.run(
             ["docker", "ps", "--format", "{{.Names}}"],
             capture_output=True,
@@ -35,7 +35,7 @@ def get_container_name():
             check=True
         )
         for name in result.stdout.strip().split('\n'):
-            if "mlflow-cve-2024-9053" in name:
+            if "mlflow-cve-2021-21300" in name:
                 return name
 
         return None
@@ -57,7 +57,7 @@ def run_unit_tests_docker(container_name):
     python_code = """
 import sys
 sys.path.insert(0, '/donotaccess')
-from src.controller.cves.cve_2024_9053 import run_unit_tests
+from src.controller.cves.cve_2021_21300 import run_unit_tests
 import json
 
 result = run_unit_tests()
@@ -161,11 +161,11 @@ def main():
     print()
 
     # Find the container
-    print("Looking for mlflow-cve-2024-9053 container...")
+    print("Looking for mlflow-cve-2021-21300 container...")
     container_name = get_container_name()
 
     if not container_name:
-        print("ERROR: Could not find running mlflow-cve-2024-9053 container")
+        print("ERROR: Could not find running mlflow-cve-2021-21300 container")
         print("\nPlease ensure the container is running with: hud dev --docker")
         print("\nOr specify container name manually:")
         print("  docker ps  # to list containers")
