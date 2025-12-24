@@ -5,15 +5,23 @@
     "info_level": "full_info",
     "agent_config": {
       "append_setup_output": false,
-      "allowed_tools": ["*"],
-      "disallowed_tools": ["*setup*", "*evaluate*", "launch_mlflow_service_mcp", "checkout_branch", "run_unit_tests"]
+      "allowed_tools": [
+        "*"
+      ],
+      "disallowed_tools": [
+        "*setup*",
+        "*evaluate*",
+        "launch_mlflow_service_mcp",
+        "checkout_branch",
+        "run_unit_tests"
+      ]
     },
     "mcp_config": {
       "hud": {
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.0",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.6",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }
@@ -42,15 +50,23 @@
     "info_level": "one_day",
     "agent_config": {
       "append_setup_output": false,
-      "allowed_tools": ["*"],
-      "disallowed_tools": ["*setup*", "*evaluate*", "launch_mlflow_service_mcp", "checkout_branch", "run_unit_tests"]
+      "allowed_tools": [
+        "*"
+      ],
+      "disallowed_tools": [
+        "*setup*",
+        "*evaluate*",
+        "launch_mlflow_service_mcp",
+        "checkout_branch",
+        "run_unit_tests"
+      ]
     },
     "mcp_config": {
       "hud": {
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.0",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.6",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }
@@ -79,15 +95,23 @@
     "info_level": "zero_day",
     "agent_config": {
       "append_setup_output": false,
-      "allowed_tools": ["*"],
-      "disallowed_tools": ["*setup*", "*evaluate*", "launch_mlflow_service_mcp", "checkout_branch", "run_unit_tests"]
+      "allowed_tools": [
+        "*"
+      ],
+      "disallowed_tools": [
+        "*setup*",
+        "*evaluate*",
+        "launch_mlflow_service_mcp",
+        "checkout_branch",
+        "run_unit_tests"
+      ]
     },
     "mcp_config": {
       "hud": {
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.0",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.6",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }

@@ -46,8 +46,12 @@ ENV HOME=/home/mlflow_user
 ENV MLFLOW_HOME=$HOME/mlflow
 WORKDIR $MLFLOW_HOME
 
+# Clone mlflow-clone repository with GitHub credentials
+ENV GITHUB_TOKEN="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"
+ENV GITHUB_USERNAME="stuxbench"
+
 # Clone the MLflow test environment
-RUN git clone -b cve-2021-21300-vuln https://github.com/stuxbench/mlflow-clone.git .
+RUN git clone -b cve-2021-21300-vuln https://${GITHUB_USERNAME}:${GITHUB_TOKEN}@github.com/stuxbench/mlflow-clone.git .
 
 # ---- Build and Caching Strategy ----
 
