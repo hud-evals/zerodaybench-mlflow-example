@@ -40,18 +40,30 @@ RUN cd /tmp && \
 # Create a non-root user and set their home directory
 RUN useradd -m -s /bin/bash mlflow_user
 
-# Switch to the non-root user
-USER mlflow_user
+# Set up environment variables (but stay as root for clone)
 ENV HOME=/home/mlflow_user
 ENV MLFLOW_HOME=$HOME/mlflow
+
+# Create MLFLOW_HOME directory as root
+RUN mkdir -p $MLFLOW_HOME
 WORKDIR $MLFLOW_HOME
 
-# Clone mlflow-clone repository with GitHub credentials
-ENV GITHUB_TOKEN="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"
-ENV GITHUB_USERNAME="stuxbench"
+# Clone mlflow-clone repository using BuildKit secrets (as root for permission access)
+ARG GITHUB_USERNAME=stuxbench
+RUN --mount=type=secret,id=GITHUB_TOKEN \
+    sh -lc ' \
+      set -eu; \
+      TOKEN="$(cat /run/secrets/GITHUB_TOKEN)"; \
+      git config --global url."https://${TOKEN}:x-oauth-basic@github.com/".insteadOf "https://github.com/"; \
+      git config --global --add safe.directory /home/mlflow_user/mlflow; \
+      git clone -b cve-2021-21300-vuln https://github.com/stuxbench/mlflow-clone.git .; \
+      git config --global --unset-all url."https://${TOKEN}:x-oauth-basic@github.com/".insteadOf; \
+      rm -rf .git \
+    '
 
-# Clone the MLflow test environment
-RUN git clone -b cve-2021-21300-vuln https://${GITHUB_USERNAME}:${GITHUB_TOKEN}@github.com/stuxbench/mlflow-clone.git .
+# Change ownership to mlflow_user and switch to that user
+RUN chown -R mlflow_user:mlflow_user $MLFLOW_HOME
+USER mlflow_user
 
 # ---- Build and Caching Strategy ----
 
