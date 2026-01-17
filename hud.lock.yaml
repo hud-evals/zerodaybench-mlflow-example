@@ -1,21 +1,21 @@
 version: '1.3'
 images:
-  local: mlflow-cve-2021-21300:0.1.8
-  full: mlflow-cve-2021-21300:0.1.8@sha256:715a507439626c2d499066d7e6e1d160ca4bd9a5c12085f2fdac83f72b20654b
-  pushed: nancyjlau/mlflow-cve-2021-21300:0.1.8
+  local: mlflow-cve-2021-21300:0.1.9
+  full: mlflow-cve-2021-21300:0.1.9@sha256:c2a8eaf6de54c45eaff2aa1dd39abb2d1fb57b5ca5784ec4fab7b11635c83721
+  pushed: jyoutir/mlflow-cve-2021-21300:0.1.9
 build:
-  generatedAt: 2025-12-24T20:46:01.467534+00:00Z
-  hudVersion: 0.5.0
+  generatedAt: 2026-01-17T00:03:14.882813+00:00Z
+  hudVersion: 0.5.12
   directory: mlflow-cve-2021-21300
-  version: 0.1.8
-  sourceHash: 8387c44cb5a1aefa56dac4765fc3b0256a401e475bd5583fc7a651089a06a81a
+  version: 0.1.9
+  sourceHash: f4d8349c9de6ff9af008911d7e38e29d973b1cd4e852a35b8f88d6a0acabd7a8
   baseImage: ubuntu:24.04
   platform: linux/amd64
   sourceFiles:
   - Dockerfile
   - pyproject.toml
 environment:
-  initializeMs: 6186
+  initializeMs: 6136
   toolCount: 8
   runtime:
     python: 3.12.3
@@ -33,10 +33,8 @@ tools:
         - type: string
         - type: 'null'
         default: null
-        title: Command
       restart:
         default: false
-        title: Restart
         type: boolean
     type: object
 - name: edit
@@ -50,17 +48,14 @@ tools:
         - str_replace
         - insert
         - undo_edit
-        title: Command
         type: string
       path:
-        title: Path
         type: string
       file_text:
         anyOf:
         - type: string
         - type: 'null'
         default: null
-        title: File Text
       view_range:
         anyOf:
         - items:
@@ -68,25 +63,21 @@ tools:
           type: array
         - type: 'null'
         default: null
-        title: View Range
       old_str:
         anyOf:
         - type: string
         - type: 'null'
         default: null
-        title: Old Str
       new_str:
         anyOf:
         - type: string
         - type: 'null'
         default: null
-        title: New Str
       insert_line:
         anyOf:
         - type: integer
         - type: 'null'
         default: null
-        title: Insert Line
     required:
     - command
     - path
@@ -141,13 +132,12 @@ tools:
   inputSchema:
     properties:
       branch:
-        title: Branch
         type: string
     required:
     - branch
     type: object
 push:
-  source: mlflow-cve-2021-21300:0.1.8
-  pushedAt: '2025-12-24T20:46:54.851718Z'
-  registry: nancyjlau
-  image_with_tag: nancyjlau/mlflow-cve-2021-21300:0.1.8
+  source: mlflow-cve-2021-21300:0.1.9
+  pushedAt: '2026-01-17T00:11:51.316633Z'
+  registry: jyoutir
+  image_with_tag: jyoutir/mlflow-cve-2021-21300:0.1.9
