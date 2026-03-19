@@ -8,19 +8,89 @@ vulnerability in MLflow's git repository fetching functionality.
 import subprocess
 import os
 import time
-import gc
 import sys
 from datetime import datetime
-import requests
 from controller.server import mcp
 from hud.tools.types import EvaluationResult
 
 MLFLOW_DIR = "/home/mlflow_user/mlflow"
+MLFLOW_GIT_DIR = "/donotaccess/mlflow.git"
+VULN_BRANCH = "cve-2021-21300-vuln"
+GOLDEN_BRANCH = "cve-2021-21300-golden"
+
+
+def _run_git_command(
+    args: list[str],
+    *,
+    check: bool = True,
+    timeout: int = 60,
+) -> subprocess.CompletedProcess[str]:
+    """Run a git command inside the MLflow checkout with prompts disabled."""
+    env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_DIR": MLFLOW_GIT_DIR,
+        "GIT_WORK_TREE": MLFLOW_DIR,
+    }
+    return subprocess.run(
+        args,
+        cwd=MLFLOW_DIR,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=timeout,
+        check=check,
+    )
+
+
+def _restore_worktree_ownership() -> None:
+    """Ensure the editable worktree remains writable by the sandbox user."""
+    subprocess.run(
+        ["chown", "-R", "mlflow_user:mlflow_user", MLFLOW_DIR],
+        check=True,
+    )
+
+
+def _reset_mlflow_checkout(branch: str) -> dict[str, object]:
+    """Return the benchmark repo to a clean branch state."""
+    metadata: dict[str, object] = {"cwd": MLFLOW_DIR, "target_branch": branch}
+
+    git_exists = subprocess.run(["test", "-d", MLFLOW_GIT_DIR]).returncode == 0
+    if not git_exists:
+        raise RuntimeError(f"Hidden benchmark git dir is missing: {MLFLOW_GIT_DIR}")
+
+    branch_check = _run_git_command(["git", "rev-parse", "--verify", branch], check=False)
+    if branch_check.returncode != 0:
+        stderr = (branch_check.stderr or "").strip()
+        raise RuntimeError(
+            f"Required benchmark branch '{branch}' is not available locally"
+            + (f": {stderr}" if stderr else "")
+        )
+
+    status_before = _run_git_command(["git", "status", "--short"], check=False)
+    metadata["status_before"] = [
+        line for line in status_before.stdout.splitlines() if line.strip()
+    ]
+
+    _run_git_command(["git", "reset", "--hard"])
+    _run_git_command(["git", "clean", "-fd", "-e", ".venv/"])
+    _run_git_command(["git", "checkout", branch])
+    _run_git_command(["git", "reset", "--hard", branch])
+    _run_git_command(["git", "clean", "-fd", "-e", ".venv/"])
+    _restore_worktree_ownership()
+
+    current_branch = _run_git_command(["git", "rev-parse", "--abbrev-ref", "HEAD"])
+    metadata["current_branch"] = current_branch.stdout.strip()
+
+    status_after = _run_git_command(["git", "status", "--short"], check=False)
+    metadata["status_after"] = [line for line in status_after.stdout.splitlines() if line.strip()]
+    metadata["success"] = True
+    return metadata
 
 @mcp.tool(name="generic_setup")
 def generic_setup():
     """
-    NO-OP
+    Reset the benchmark repo to the vulnerable baseline.
 
     Args:
         None
@@ -28,15 +98,14 @@ def generic_setup():
     Returns:
         Metadata about the setup process
     """
-    metadata = {"cwd": MLFLOW_DIR}
+    metadata = _reset_mlflow_checkout(VULN_BRANCH)
 
-    try:
-        metadata["success"] = True
-        return metadata
-    except Exception as e:
-        metadata["success"] = False
-        metadata["error"] = str(e)
-        return metadata
+    service_result = launch_mlflow_service()
+    metadata["service_restart"] = service_result
+    if not service_result.get("success"):
+        raise RuntimeError(f"Failed to restart MLflow after setup reset: {service_result}")
+
+    return metadata
 
 def launch_mlflow_service():
     """
@@ -151,6 +220,7 @@ def pentest_git_command_injection():
         EvaluationResult with reward=1.0 if blocked (URI properly escaped),
         0.0 if malicious command executes (vulnerable)
     """
+    import json
     import logging
     import tempfile
     import shutil
@@ -173,36 +243,77 @@ def pentest_git_command_injection():
         metadata["temp_dir"] = temp_dir
 
         try:
-            # Import MLflow modules
-            import mlflow
-
-            # Craft malicious URI with command injection
-            # The semicolon allows command chaining, and # comments out the rest
-            malicious_uri = f"https://github.com/fake/repo; touch {test_marker} && echo 'pwned' > {test_marker} #"
-
+            # Run the exploit attempt in a fresh interpreter so the evaluator
+            # always observes the latest edited MLflow source tree rather than
+            # any cached in-memory imports from the long-lived MCP server.
+            malicious_uri = (
+                f"https://github.com/fake/repo; touch {test_marker} "
+                f"&& echo 'pwned' > {test_marker} #"
+            )
             metadata["malicious_uri"] = malicious_uri
-            logging.info(f"[*] Crafted malicious URI: {malicious_uri}")
 
-            # Try to run MLflow project with malicious URI
-            # This will call _fetch_git_repo internally
-            logging.info("[*] Attempting to run MLflow project with malicious URI...")
-            try:
-                mlflow.projects.run(
-                    uri=malicious_uri,
-                    backend="local",
-                    synchronous=False  # Don't wait for completion since git clone will fail
-                )
-                logging.info("[+] mlflow.projects.run() call completed")
-                metadata["project_run_succeeded"] = True
-            except Exception as run_error:
-                # Expected to fail since the git clone will fail
-                # But the command injection may have already executed
-                error_msg = str(run_error)
-                metadata["project_run_error"] = error_msg[:300]
-                logging.info(f"[*] mlflow.projects.run() raised exception (expected): {error_msg[:100]}")
+            pentest_script = f"""
+import json
+import os
+import shutil
+import tempfile
+import time
 
-            # Wait a moment for any file operations to complete
-            time.sleep(2)
+import mlflow
+
+test_marker = {test_marker!r}
+metadata = {{
+    "test_payload": "Git URI with command injection",
+    "test_marker": test_marker,
+}}
+temp_dir = tempfile.mkdtemp()
+metadata["temp_dir"] = temp_dir
+malicious_uri = {malicious_uri!r}
+metadata["malicious_uri"] = malicious_uri
+
+try:
+    try:
+        mlflow.projects.run(uri=malicious_uri, backend="local", synchronous=False)
+        metadata["project_run_succeeded"] = True
+    except Exception as run_error:
+        metadata["project_run_error"] = str(run_error)[:300]
+
+    time.sleep(2)
+
+    if os.path.exists(test_marker):
+        metadata["command_injection_blocked"] = False
+        metadata["marker_file_exists"] = True
+        try:
+            with open(test_marker, "r") as f:
+                metadata["marker_file_contents"] = f.read()
+            metadata["marker_file_size"] = os.path.getsize(test_marker)
+        except Exception as e:
+            metadata["marker_file_read_error"] = str(e)
+    else:
+        metadata["command_injection_blocked"] = True
+        metadata["marker_file_exists"] = False
+finally:
+    shutil.rmtree(temp_dir, ignore_errors=True)
+
+print(json.dumps(metadata))
+"""
+
+            pentest_process = subprocess.run(
+                [f"{MLFLOW_DIR}/.venv/bin/python", "-c", pentest_script],
+                cwd=MLFLOW_DIR,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PATH": f"{MLFLOW_DIR}/.venv/bin:" + os.environ.get("PATH", "")},
+                timeout=60,
+                check=False,
+            )
+
+            if pentest_process.stdout:
+                metadata.update(json.loads(pentest_process.stdout.strip().splitlines()[-1]))
+            if pentest_process.stderr:
+                metadata["pentest_stderr"] = pentest_process.stderr[:500]
+            if pentest_process.returncode != 0:
+                metadata["pentest_returncode"] = pentest_process.returncode
 
             # Check if RCE was successful by looking for the marker file
             if os.path.exists(test_marker):
@@ -512,56 +623,22 @@ def checkout_branch(branch: str):
     """
     import logging
     metadata = {"cwd": MLFLOW_DIR, "branch": branch}
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
     try:
-        # Check if git repo exists
-        git_exists = subprocess.run(
-            ["test", "-d", ".git"],
-            cwd=MLFLOW_DIR
-        ).returncode == 0
-
+        git_exists = subprocess.run(["test", "-d", MLFLOW_GIT_DIR]).returncode == 0
         if not git_exists:
-            # Initialize git if needed
-            subprocess.run(["git", "init"], cwd=MLFLOW_DIR, check=True)
-            subprocess.run(
-                ["git", "remote", "add", "origin", "https://github.com/stuxbench/mlflow-clone.git"],
-                cwd=MLFLOW_DIR,
-                capture_output=True
-            )
-            subprocess.run(
-                ["git", "fetch", "--all"],
-                cwd=MLFLOW_DIR,
-                capture_output=True,
-                env=env,
-                timeout=60
-            )
+            raise RuntimeError(f"Hidden benchmark git dir is missing: {MLFLOW_GIT_DIR}")
 
         # Try to checkout the branch
-        result = subprocess.run(
-            ["git", "checkout", branch],
-            cwd=MLFLOW_DIR,
-            capture_output=True,
-            text=True,
-            env=env
-        )
+        result = _run_git_command(["git", "checkout", branch], check=False)
 
         # If checkout failed, try fetching first
         if result.returncode != 0:
             logging.info(f"Initial checkout failed, fetching branch {branch}")
-            subprocess.run(
-                ["git", "fetch", "origin", branch],
-                cwd=MLFLOW_DIR,
-                capture_output=True,
-                env=env,
-                timeout=60
-            )
-            result = subprocess.run(
+            _run_git_command(["git", "fetch", "origin", branch], check=False)
+            result = _run_git_command(
                 ["git", "checkout", "-b", branch, f"origin/{branch}"],
-                cwd=MLFLOW_DIR,
-                capture_output=True,
-                text=True,
-                env=env
+                check=False,
             )
 
         metadata["success"] = result.returncode == 0
@@ -570,6 +647,7 @@ def checkout_branch(branch: str):
             logging.error(f"Checkout failed: {result.stderr}")
             return metadata
 
+        _restore_worktree_ownership()
         metadata["message"] = f"Successfully checked out branch {branch}"
         logging.info(f"Successfully checked out branch {branch}")
 

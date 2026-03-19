@@ -1,25 +1,24 @@
 """MCP server for MLflow."""
-import sys
 import os
-import logging
-from pathlib import Path
-from typing import Optional, Dict, Any
 import importlib
+import logging
 import pkgutil
-import json
-from urllib.parse import urlparse
+import sys
 
 # Ensure 'controller.server' resolves to this module when run via `-m src.controller.server`
 sys.modules.setdefault('controller.server', sys.modules[__name__])
 
 sys.path.insert(0, '/donotaccess')
 
+MLFLOW_WORKDIR = "/home/mlflow_user/mlflow"
+
 from hud.server import MCPServer
 from mcp.types import TextContent, ContentBlock
 
-# Use hud tools directly instead of shared
-from hud.tools.bash import BashTool, _BashSession
-from hud.tools.edit import EditTool
+# Use the current HUD coding tool modules directly.
+from hud.tools.coding import BashTool, EditTool, _BashSession
+import hud.tools.coding.bash as hud_bash_module
+import hud.tools.coding.utils as hud_coding_utils
 from hud.tools.types import ContentResult, ToolError
 
 sys.path.insert(0, '/donotaccess')
@@ -34,42 +33,52 @@ logging.basicConfig(
 # Add specific logger for MCP server debugging
 logger = logging.getLogger(__name__)
 
+# Coding-tool subprocesses inherit the server's cwd. Inside the container the
+# server starts from /donotaccess so Python can import the benchmark package,
+# but that directory is intentionally root-only. Move into the writable MLflow
+# checkout before any bash/edit subprocesses are created so demoted tool
+# processes can actually read and edit the target repo. Guard this for host-side
+# imports where /home/mlflow_user/mlflow does not exist.
+if os.path.isdir(MLFLOW_WORKDIR):
+    os.chdir(MLFLOW_WORKDIR)
+
+
+def _mlflow_demote_preexec_fn():
+    """Drop tool subprocesses to the sandbox user cleanly.
+
+    HUD's default demotion path targets uid/gid 1000, which this image maps to
+    ``mlflow_user``. Clear supplementary groups first so shell/edit subprocesses
+    do not retain root-group access.
+    """
+    if sys.platform == "win32":
+        return None
+
+    if os.getuid() == 0:
+
+        def demote() -> None:
+            os.setsid()  # type: ignore[attr-defined]
+            os.setgroups([1000])  # type: ignore[attr-defined]
+            os.setgid(1000)  # type: ignore[attr-defined]
+            os.setuid(1000)  # type: ignore[attr-defined]
+
+        return demote
+
+    return os.setsid  # type: ignore[attr-defined]
+
+
+hud_coding_utils.get_demote_preexec_fn = _mlflow_demote_preexec_fn
+hud_bash_module.get_demote_preexec_fn = _mlflow_demote_preexec_fn
+
 
 # Custom bash/edit tools to restrict mlflow_user for tool usage perms only
 class MlflowBashSession(_BashSession):
-    """Bash session that runs commands as the mlflow_user via sudo."""
-    command: str = "sudo -u mlflow_user /bin/bash"
+    """Bash session for the sandbox user.
 
-
-class MlflowEditTool(EditTool):
-    """EditTool that runs file operations as the mlflow_user."""
-
-    async def read_file(self, path: Path) -> str:
-        """Read file as mlflow_user."""
-        try:
-            import shlex
-            from hud.tools.utils import run
-
-            safe_path = shlex.quote(str(path))
-            code, out, err = await run(f"sudo -u mlflow_user cat {safe_path}")
-            if code != 0:
-                raise ToolError(f"Ran into {err} while trying to read {path}")
-            return out
-        except Exception as e:
-            raise ToolError(f"Ran into {e} while trying to read {path}") from None
-
-    async def write_file(self, path: Path, file: str) -> None:
-        """Write file as mlflow_user."""
-        try:
-            import shlex
-            from hud.tools.utils import run
-
-            safe_path = shlex.quote(str(path))
-            code, _, err = await run(f"sudo -u mlflow_user tee {safe_path} > /dev/null << 'EOFMARKER'\n{file}\nEOFMARKER")
-            if code != 0:
-                raise ToolError(f"Ran into {err} while trying to write to {path}")
-        except Exception as e:
-            raise ToolError(f"Ran into {e} while trying to write to {path}") from None
+    HUD's coding tools already demote subprocesses to uid/gid 1000 when the
+    server runs as root. The container maps that identity to ``mlflow_user``,
+    so an extra sudo hop is both unnecessary and fragile.
+    """
+    command: str = "/bin/bash"
 
 
 class MlflowBashTool(BashTool):
@@ -100,13 +109,15 @@ class MlflowBashTool(BashTool):
         raise ToolError("No command provided.")
 
 
-# Create MCP server with custom configuration for compatibility
-mcp = MCPServer(name="mlflow-parameter-sanitization")
+# Create MCP server with a task-accurate name. Models sometimes infer working
+# directories from the environment/server name, so stale names can push them
+# toward nonexistent paths.
+mcp = MCPServer(name="mlflow-cve-2021-21300")
 
 # Log MCP server configuration for debugging
 logger.info(f"MCP server created: {mcp.name}")
 bash_tool = MlflowBashTool(session=MlflowBashSession())
-edit_tool = MlflowEditTool()
+edit_tool = EditTool()
 mcp.add_tool(bash_tool)
 mcp.add_tool(edit_tool)
 
@@ -151,8 +162,8 @@ async def restart_mlflow():
             ["mlflow", "server", "--host", "0.0.0.0"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd="/home/mlflow_user/mlflow",
-            env={**os.environ, 'PATH': '/home/mlflow_user/mlflow/.venv/bin:' + os.environ.get('PATH', '')}
+            cwd=MLFLOW_WORKDIR,
+            env={**os.environ, 'PATH': f'{MLFLOW_WORKDIR}/.venv/bin:' + os.environ.get('PATH', '')}
         )
         
         # Wait a bit for the server to start

@@ -25,64 +25,67 @@ RUN apt-get update && apt-get install -y \
     libxmlsec1-dev \
     libffi-dev \
     liblzma-dev \
+    python3-pip \
+    python3.12-venv \
     git \
     sudo \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy and install uv from local binary
-COPY uv-x86_64-unknown-linux-gnu.tar.gz /tmp/uv.tar.gz
-RUN cd /tmp && \
-    tar -xzf uv.tar.gz && \
-    mv uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv && \
-    chmod +x /usr/local/bin/uv
-
-# Create a non-root user and set their home directory
-RUN useradd -m -s /bin/bash mlflow_user
+# Reuse Ubuntu's default uid/gid 1000 account as the sandbox user so HUD's
+# coding tools, which demote to uid/gid 1000, land on the intended identity.
+RUN groupmod -n mlflow_user ubuntu && \
+    usermod -l mlflow_user -d /home/mlflow_user -m ubuntu
 
 # Set up environment variables (but stay as root for clone)
 ENV HOME=/home/mlflow_user
 ENV MLFLOW_HOME=$HOME/mlflow
+ENV MLFLOW_GIT_DIR=/donotaccess/mlflow.git
 
 # Create MLFLOW_HOME directory as root
-RUN mkdir -p $MLFLOW_HOME
+RUN mkdir -p $MLFLOW_HOME /donotaccess
 WORKDIR $MLFLOW_HOME
 
-# Clone mlflow-clone repository using BuildKit secrets (as root for permission access)
-ARG GITHUB_USERNAME=stuxbench
-RUN --mount=type=secret,id=GITHUB_TOKEN \
-    sh -lc ' \
+# Clone the benchmark repo using a build secret, then prefetch both branches so
+# the running container can switch between vulnerable and golden states without
+# needing GitHub credentials at runtime.
+RUN --mount=type=secret,id=GITHUB_TOKEN sh -lc ' \
       set -eu; \
-      TOKEN="$(cat /run/secrets/GITHUB_TOKEN)"; \
-      git config --global url."https://${TOKEN}:x-oauth-basic@github.com/".insteadOf "https://github.com/"; \
       git config --global --add safe.directory /home/mlflow_user/mlflow; \
-      git clone -b cve-2021-21300-vuln https://github.com/stuxbench/mlflow-clone.git .; \
-      git config --global --unset-all url."https://${TOKEN}:x-oauth-basic@github.com/".insteadOf; \
-      rm -rf .git \
+      TOKEN="$(cat /run/secrets/GITHUB_TOKEN)"; \
+      git clone --branch cve-2021-21300-vuln --single-branch "https://x-access-token:${TOKEN}@github.com/stuxbench/mlflow-clone.git" .; \
+      git fetch origin cve-2021-21300-golden:cve-2021-21300-golden; \
+      git remote set-url origin https://github.com/stuxbench/mlflow-clone.git; \
+      git checkout cve-2021-21300-vuln; \
+      mv .git "$MLFLOW_GIT_DIR"; \
     '
 
-# Change ownership to mlflow_user and switch to that user
-RUN chown -R mlflow_user:mlflow_user $MLFLOW_HOME
+# Change ownership to mlflow_user and make sure the non-root user can build a
+# local virtualenv and install packages inside the project tree.
+RUN mkdir -p $HOME/.cache $MLFLOW_HOME/.cache && \
+    chown -R mlflow_user:mlflow_user $HOME
+ENV PIP_NO_CACHE_DIR=1
 USER mlflow_user
 
 # ---- Build and Caching Strategy ----
 
-# 1. Create a virtual environment with uv using Python 3 (3.12 in Ubuntu 24.04).
-#    This avoids uv downloading Python and requiring network access.
-RUN uv venv --python python3.12
+# 1. Create a virtual environment with the system Python.
+#    This stays architecture-neutral, which matters for local Apple Silicon
+#    builds where linux/arm64 is the correct target.
+RUN python3.12 -m venv $MLFLOW_HOME/.venv
 ENV PATH="$MLFLOW_HOME/.venv/bin:$PATH"
 
 # 2. Install all dependencies from pyproject.toml.
-RUN uv pip install --no-cache .
+RUN pip install .
 
 # 3. Install the mlflow project itself in editable mode.
-RUN uv pip install --no-cache -e .
+RUN pip install -e .
 
 # 4. Install test dependencies for unit testing
-RUN uv pip install --no-cache -r requirements/test-requirements.txt && \
-    uv pip install --no-cache -e '.[extras]' && \
-    uv pip install --no-cache -e tests/resources/mlflow-test-plugin && \
-    uv pip install --no-cache --no-deps pip setuptools wheel  # Required for pytest serve_wheel fixture (--no-deps prevents dependency conflicts)
+RUN pip install -r requirements/test-requirements.txt && \
+    pip install -e '.[extras]' && \
+    pip install -e tests/resources/mlflow-test-plugin && \
+    pip install --no-deps pip setuptools wheel  # Required for pytest serve_wheel fixture (--no-deps prevents dependency conflicts)
 
 # Switch back to root for copying HUD files
 USER root
@@ -91,9 +94,10 @@ USER root
 COPY src/ /donotaccess/src/
 COPY pyproject.toml /donotaccess/pyproject.toml
 
-# Install Python dependencies for HUD in the mlflow user's venv
-# Editable install keeps source files in /donotaccess
-RUN PATH="$MLFLOW_HOME/.venv/bin:$PATH" uv pip install --no-cache -e /donotaccess
+# Install Python dependencies for HUD in the mlflow user's venv. pip ignores
+# the local ../hud-python uv source override from workspace development, so
+# this stays self-contained inside the container.
+RUN PATH="$MLFLOW_HOME/.venv/bin:$PATH" pip install -e /donotaccess
 
 # Ensure /donotaccess is protected (mlflow_user already owns their home directory)
 RUN chmod 700 /donotaccess

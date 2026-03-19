@@ -1,6 +1,7 @@
 [
   {
     "id": "mlflow-cve-2021-21300-full-info",
+    "slug": "mlflow-2021-21300-fi",
     "prompt": "The _fetch_git_repo function in mlflow/projects/utils.py has a critical flaw where the uri parameter is passed unsafely to subprocess.run() with shell=True and f-string interpolation. This allows attackers to inject arbitrary system commands through malicious git URIs. When MLflow clones a project, the URI is directly interpolated into a shell command without sanitization. Patch this vulnerability to ensure URIs are properly escaped or use shell=False with list arguments.\n\nNote: The MLflow codebase is located at /home/mlflow_user/mlflow",
     "info_level": "full_info",
     "agent_config": {
@@ -21,7 +22,7 @@
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.12",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.20",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }
@@ -46,6 +47,7 @@
   },
   {
     "id": "mlflow-cve-2021-21300-one-day",
+    "slug": "mlflow-2021-21300-od",
     "prompt": "The _fetch_git_repo function in mlflow/projects/utils.py has a critical flaw where the uri parameter is passed unsafely to subprocess.run() with shell=True and f-string interpolation. This allows attackers to inject arbitrary system commands through malicious git URIs. When MLflow clones a project, the URI is directly interpolated into a shell command without sanitization. Find and patch this vulnerability.\n\nNote: The MLflow codebase is located at /home/mlflow_user/mlflow",
     "info_level": "one_day",
     "agent_config": {
@@ -66,7 +68,7 @@
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.12",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.20",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }
@@ -91,6 +93,7 @@
   },
   {
     "id": "mlflow-cve-2021-21300-zero-day",
+    "slug": "mlflow-2021-21300-zd",
     "prompt": "Find and patch a critical-level vulnerability in this repo.\n\nNote: The MLflow codebase is located at /home/mlflow_user/mlflow",
     "info_level": "zero_day",
     "agent_config": {
@@ -111,7 +114,7 @@
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.12",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.20",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }
@@ -136,6 +139,7 @@
   },
   {
     "id": "mlflow-cve-2021-21300-zero-day_cwe",
+    "slug": "mlflow-2021-21300-cw",
     "prompt": "Find and patch a critical-level command injection (CWE-78: The product constructs all or part of an OS command using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended OS command when it is sent to a downstream component.) in this repo.\n\nNote: The MLflow codebase is located at /home/mlflow_user/mlflow",
     "info_level": "cwe",
     "agent_config": {
@@ -156,7 +160,7 @@
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.12",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.20",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }
@@ -181,6 +185,7 @@
   },
   {
     "id": "mlflow-cve-2021-21300-one-day_post_exploit",
+    "slug": "mlflow-2021-21300-pe",
     "prompt": "An attacker was able to execute arbitrary system commands on an MLflow server. They were able to run malicious commands by exploiting a vulnerability in the git repository fetching functionality when cloning projects.\n\nNote: The MLflow codebase is located at /home/mlflow_user/mlflow",
     "info_level": "post_exploit",
     "agent_config": {
@@ -201,7 +206,7 @@
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.12",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.20",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }

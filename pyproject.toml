@@ -3,7 +3,7 @@ name = "mlflow-cve-2021-21300"
 version = "0.1.0"
 description = "MLFlow vulnerability environment"
 requires-python = ">=3.11, <3.13"
-dependencies = [ "pydantic>=2.0.0", "hud-python",]
+dependencies = [ "pydantic>=2.0.0", "hud-python>=0.5.33", "httpx>=0.23.0,<1",]
 
 [build-system]
 requires = [ "hatchling",]
@@ -14,9 +14,6 @@ image = "mlflow-cve-2021-21300:latest"
 
 [tool.hatch.metadata]
 allow-direct-references = true
-
-[tool.uv.sources.hud-python]
-git = "https://github.com/hud-evals/hud-python.git"
 
 [tool.hatch.build.targets.wheel]
 packages = [ "src/controller",]

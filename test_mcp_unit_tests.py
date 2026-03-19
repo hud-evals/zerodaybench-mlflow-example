@@ -1,61 +1,109 @@
 #!/usr/bin/env python3
-"""
-Test the run_unit_tests MCP tool directly via HTTP.
+"""Smoke test the local MCP server by listing tools or calling one tool."""
 
-This script calls the MCP tool from outside the container to verify:
-1. The smart test runner works via MCP
-2. The test impact analysis functions correctly
-3. Results are properly returned via MCP protocol
+from __future__ import annotations
 
-Usage:
-    python test_mcp_unit_tests.py
-"""
-
-import requests
+import argparse
 import json
-import time
-import sys
-import uuid
 import re
+import sys
+from typing import Any
+
+import httpx
+
+DEFAULT_MCP_URL = "http://localhost:8765/mcp"
 
 
-def parse_sse_response(response_text: str):
-    """
-    Parse Server-Sent Events (SSE) response format.
+def parse_args() -> argparse.Namespace:
+    """Parse CLI arguments."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--mcp-url",
+        default=DEFAULT_MCP_URL,
+        help=f"MCP server URL (default: {DEFAULT_MCP_URL})",
+    )
+    parser.add_argument(
+        "--list-tools",
+        action="store_true",
+        help="List available tools and exit.",
+    )
+    parser.add_argument(
+        "--tool",
+        help="Call a specific MCP tool by name.",
+    )
+    parser.add_argument(
+        "--arg",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Tool argument. Repeat for multiple arguments.",
+    )
+    return parser.parse_args()
 
-    SSE format:
-        event: message
-        data: {json_payload}
 
-    Args:
-        response_text: Raw SSE response text
+def parse_json_or_sse(text: str) -> dict[str, Any] | None:
+    """Parse either JSON or an SSE response body."""
+    body = text.strip()
+    if not body:
+        return None
 
-    Returns:
-        Parsed JSON data, or None if parsing fails
-    """
-    # SSE responses have "data: " prefix before JSON
-    data_match = re.search(r'data:\s*({.*})', response_text, re.DOTALL)
-    if data_match:
-        try:
-            return json.loads(data_match.group(1))
-        except json.JSONDecodeError as e:
-            print(f"ERROR parsing JSON from SSE data: {e}")
-            return None
-    else:
-        print("ERROR: Could not find 'data:' field in SSE response")
+    try:
+        return json.loads(body)
+    except json.JSONDecodeError:
+        pass
+
+    data_match = re.search(r"data:\s*({.*})", body, re.DOTALL)
+    if not data_match:
+        return None
+
+    try:
+        return json.loads(data_match.group(1))
+    except json.JSONDecodeError:
         return None
 
 
-def initialize_mcp_session(mcp_url: str = "http://localhost:8765/mcp"):
-    """
-    Initialize an MCP session and get a session ID.
+def parse_tool_args(raw_args: list[str]) -> dict[str, Any]:
+    """Parse repeated KEY=VALUE pairs, decoding JSON values when possible."""
+    parsed: dict[str, Any] = {}
+    for item in raw_args:
+        if "=" not in item:
+            raise ValueError(f"Invalid --arg '{item}'. Expected KEY=VALUE.")
 
-    Args:
-        mcp_url: URL of the MCP server
+        key, value = item.split("=", 1)
+        key = key.strip()
+        if not key:
+            raise ValueError(f"Invalid --arg '{item}'. Key cannot be empty.")
 
-    Returns:
-        Session ID string, or None if initialization failed
-    """
+        value = value.strip()
+        try:
+            parsed[key] = json.loads(value)
+        except json.JSONDecodeError:
+            parsed[key] = value
+    return parsed
+
+
+def post_mcp(
+    client: httpx.Client,
+    mcp_url: str,
+    payload: dict[str, Any],
+    session_id: str | None = None,
+    timeout: float = 30.0,
+) -> tuple[dict[str, Any] | None, httpx.Response]:
+    """POST one MCP request and parse the response."""
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    if session_id:
+        headers["mcp-session-id"] = session_id
+
+    response = client.post(mcp_url, json=payload, headers=headers, timeout=timeout)
+    response.raise_for_status()
+    return parse_json_or_sse(response.text), response
+
+
+def initialize_session(client: httpx.Client, mcp_url: str) -> str:
+    """Initialize an MCP session and return the server-provided session ID."""
     payload = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -63,342 +111,108 @@ def initialize_mcp_session(mcp_url: str = "http://localhost:8765/mcp"):
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {
-                "name": "test_mcp_unit_tests",
-                "version": "1.0.0"
-            }
-        }
+            "clientInfo": {"name": "local_mcp_smoke_test", "version": "1.0.0"},
+        },
     }
 
-    # Don't send session ID in the initialize request - server will create one
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream"
-    }
-
-    try:
-        response = requests.post(mcp_url, json=payload, headers=headers, timeout=10)
-        print(f"Response status: {response.status_code}")
-        print(f"Response headers: {dict(response.headers)}")
-        print(f"Response text (first 500 chars): {response.text[:500]}")
-
-        response.raise_for_status()
-
-        # Check if response is JSON
-        if not response.text.strip():
-            print("ERROR: Empty response from server")
-            return None
-
-        # Parse SSE response
-        result = parse_sse_response(response.text)
-        if result is None:
-            print("Failed to parse SSE response")
-            return None
-
-        # The server returns its own session ID in the response header
-        server_session_id = response.headers.get('mcp-session-id')
-        if server_session_id:
-            print(f"✓ MCP session initialized: {server_session_id} (server-provided)")
-
-            # Send notifications/initialized as required by MCP protocol
-            notification_payload = {
-                "jsonrpc": "2.0",
-                "method": "notifications/initialized"
-            }
-            notification_headers = {
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-                "mcp-session-id": server_session_id
-            }
-            try:
-                notif_response = requests.post(mcp_url, json=notification_payload, headers=notification_headers, timeout=10)
-                notif_response.raise_for_status()
-                print(f"✓ Sent notifications/initialized")
-            except Exception as e:
-                print(f"Warning: Failed to send notifications/initialized: {e}")
-
-            return server_session_id
-        elif "result" in result:
-            # Fallback to our generated session ID if server doesn't provide one
-            print(f"✓ MCP session initialized: {session_id} (client-generated)")
-            return session_id
-        else:
-            print(f"Failed to initialize session: {result}")
-            return None
-    except Exception as e:
-        print(f"ERROR initializing session: {e}")
-        return None
-
-
-def call_mcp_tool(tool_name: str, session_id: str, arguments: dict = None, mcp_url: str = "http://localhost:8765/mcp"):
-    """
-    Call an MCP tool via HTTP POST.
-
-    Args:
-        tool_name: Name of the MCP tool to call (e.g., "run_unit_tests")
-        session_id: MCP session ID from initialization
-        arguments: Dictionary of arguments to pass to the tool
-        mcp_url: URL of the MCP server
-
-    Returns:
-        Response data from the MCP tool
-    """
-    if arguments is None:
-        arguments = {}
-
-    # MCP protocol expects this structure
-    payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": tool_name,
-            "arguments": arguments
-        }
-    }
-
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "mcp-session-id": session_id
-    }
-
-    print(f"Calling MCP tool: {tool_name}")
-    print(f"URL: {mcp_url}")
-    print(f"Session ID: {session_id}")
-    print(f"Payload: {json.dumps(payload, indent=2)}")
-    print()
-
-    try:
-        response = requests.post(mcp_url, json=payload, headers=headers, timeout=1800)
-        response.raise_for_status()
-
-        # Parse SSE response
-        result = parse_sse_response(response.text)
-        return result
-
-    except requests.exceptions.Timeout:
-        print("ERROR: Request timed out after 30 minutes")
-        return None
-    except requests.exceptions.ConnectionError as e:
-        print(f"ERROR: Could not connect to MCP server at {mcp_url}")
-        print(f"Make sure the container is running with: hud dev")
-        print(f"Error: {e}")
-        return None
-    except requests.exceptions.HTTPError as e:
-        print(f"ERROR: HTTP error occurred: {e}")
-        print(f"Response: {response.text}")
-        return None
-    except Exception as e:
-        print(f"ERROR: {e}")
-        return None
-
-
-def list_mcp_tools(session_id: str, mcp_url: str = "http://localhost:8765/mcp"):
-    """List all available MCP tools."""
-    payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/list",
-        "params": {}
-    }
-
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "mcp-session-id": session_id
-    }
-
-    try:
-        response = requests.post(mcp_url, json=payload, headers=headers, timeout=10)
-        response.raise_for_status()
-
-        # Parse SSE response
-        result = parse_sse_response(response.text)
-        return result
-    except Exception as e:
-        print(f"ERROR listing tools: {e}")
-        return None
-
-
-def test_run_unit_tests():
-    """Test the run_unit_tests MCP tool."""
-    print("="*80)
-    print("TESTING MCP TOOL: run_unit_tests")
-    print("="*80)
-    print()
-
-    # Initialize MCP session
-    print("Step 0: Initializing MCP session...")
-    print("-"*80)
-    session_id = initialize_mcp_session()
+    result, response = post_mcp(client, mcp_url, payload)
+    session_id = response.headers.get("mcp-session-id")
     if not session_id:
-        print("✗ Failed to initialize MCP session")
-        return False
-    print()
+        raise RuntimeError(
+            f"Server did not return mcp-session-id. Parsed response: {json.dumps(result, indent=2)}"
+        )
 
-    # First, list available tools to verify run_unit_tests is exposed
-    print("Step 1: Listing available MCP tools...")
-    print("-"*80)
-    tools_result = list_mcp_tools(session_id)
+    notification_payload = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    try:
+        post_mcp(client, mcp_url, notification_payload, session_id=session_id, timeout=10.0)
+    except Exception:
+        # Some servers respond with empty bodies or ignore the notification.
+        pass
 
-    if tools_result and "result" in tools_result:
-        tools = tools_result["result"].get("tools", [])
-        print(f"Found {len(tools)} MCP tools:")
-        for tool in tools:
-            tool_name = tool.get("name", "Unknown")
-            tool_desc = tool.get("description", "No description")
-            print(f"  - {tool_name}: {tool_desc[:80]}")
+    print(f"Initialized MCP session: {session_id}")
+    return session_id
 
-        # Check if run_unit_tests is available
-        run_unit_tests_found = any(t.get("name") == "run_unit_tests" for t in tools)
-        if not run_unit_tests_found:
-            print()
-            print("ERROR: run_unit_tests tool not found in MCP server!")
-            print("Make sure the container is running and CVE tools are loaded.")
-            return False
-        print()
-        print("✓ run_unit_tests tool is available")
-    else:
-        print("Could not list tools, but will try to call run_unit_tests anyway...")
 
-    print()
-    print("Step 2: Calling run_unit_tests tool...")
-    print("-"*80)
-    print("This may take 2-5 minutes for smart test selection...")
-    print()
+def list_tools(client: httpx.Client, mcp_url: str, session_id: str) -> int:
+    """List the available tools."""
+    payload = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+    result, _ = post_mcp(client, mcp_url, payload, session_id=session_id, timeout=10.0)
 
-    # Call the run_unit_tests tool
-    result = call_mcp_tool("run_unit_tests", session_id, arguments={})
+    if not result or "result" not in result:
+        print("Failed to list tools.")
+        if result is not None:
+            print(json.dumps(result, indent=2))
+        return 1
+
+    tools = result["result"].get("tools", [])
+    print(f"Found {len(tools)} tools:")
+    for tool in tools:
+        print(f"  - {tool.get('name', '<missing-name>')}")
+    return 0
+
+
+def call_tool(
+    client: httpx.Client,
+    mcp_url: str,
+    session_id: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> int:
+    """Call one MCP tool and print the response."""
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {"name": tool_name, "arguments": arguments},
+    }
+    result, _ = post_mcp(client, mcp_url, payload, session_id=session_id, timeout=1800.0)
 
     if result is None:
-        print()
-        print("✗ Failed to call run_unit_tests tool")
-        return False
+        print("Tool call returned an empty response.")
+        return 1
 
-    print()
-    print("="*80)
-    print("MCP TOOL RESPONSE")
-    print("="*80)
-    print()
-
-    # Parse the result
-    if "result" in result:
-        tool_result = result["result"]
-
-        # MCP tools return content blocks
-        if "content" in tool_result:
-            for content_block in tool_result["content"]:
-                if content_block.get("type") == "text":
-                    text = content_block.get("text", "")
-
-                    # Try to parse as JSON (metadata from run_unit_tests)
-                    try:
-                        metadata = json.loads(text)
-                        print("Test Results:")
-                        print(json.dumps(metadata, indent=2))
-
-                        # Print summary
-                        print()
-                        print("="*80)
-                        print("SUMMARY")
-                        print("="*80)
-                        print(f"Overall Success: {metadata.get('overall_success', 'Unknown')}")
-                        print(f"Summary: {metadata.get('summary', 'No summary')}")
-
-                        # Print impact analysis
-                        if "impact_analysis" in metadata:
-                            impact = metadata["impact_analysis"]
-                            print()
-                            print("Impact Analysis:")
-                            print(f"  Changed files: {len(impact.get('changed_files', []))}")
-                            print(f"  MLflow source files: {len(impact.get('mlflow_source_files', []))}")
-                            print(f"  Test files: {len(impact.get('test_files', []))}")
-                            print(f"  Test directories: {len(impact.get('test_directories', []))}")
-
-                            if impact.get('mapping_details'):
-                                print()
-                                print("File Mappings:")
-                                for mapping in impact['mapping_details']:
-                                    print(f"  {mapping.get('source_file', 'Unknown')}")
-                                    if mapping.get('matched_test_file'):
-                                        print(f"    → {mapping['matched_test_file']}")
-                                    if mapping.get('matched_test_directory'):
-                                        print(f"    → {mapping['matched_test_directory']}/")
-
-                        # Check if tests passed
-                        if metadata.get('overall_success'):
-                            print()
-                            print("✓ Tests PASSED via MCP tool")
-                            return True
-                        else:
-                            print()
-                            print("✗ Tests FAILED or had errors")
-                            if "error" in metadata:
-                                print(f"Error: {metadata['error']}")
-                            return False
-
-                    except json.JSONDecodeError:
-                        # Not JSON, just print the text
-                        print("Raw response:")
-                        print(text)
-                        return False
-        else:
-            print("Unexpected response format:")
-            print(json.dumps(tool_result, indent=2))
-            return False
-
-    elif "error" in result:
-        error = result["error"]
-        print(f"MCP Error: {error.get('message', 'Unknown error')}")
-        if "data" in error:
-            print(f"Details: {error['data']}")
-        return False
-
-    else:
-        print("Unexpected response structure:")
-        print(json.dumps(result, indent=2))
-        return False
+    print(json.dumps(result, indent=2))
+    return 0 if "result" in result else 1
 
 
-def main():
-    """Main entry point."""
-    print()
-    print("MCP run_unit_tests Tool Tester")
-    print("="*80)
-    print()
-    print("This script tests the run_unit_tests MCP tool to verify:")
-    print("  1. Smart test selection is working")
-    print("  2. Test impact analysis functions correctly")
-    print("  3. Results are properly returned via MCP")
-    print()
+def main() -> int:
+    """Entry point."""
+    args = parse_args()
+    try:
+        tool_args = parse_tool_args(args.arg)
+    except ValueError as exc:
+        print(exc)
+        return 2
 
-    # Test the tool
-    success = test_run_unit_tests()
+    if not args.list_tools and not args.tool:
+        args.list_tools = True
 
-    print()
-    print("="*80)
-    if success:
-        print("✓ MCP tool test PASSED")
-        print()
-        print("The run_unit_tests tool is working correctly via MCP!")
-        sys.exit(0)
-    else:
-        print("✗ MCP tool test FAILED")
-        print()
-        print("There may be an issue with the MCP tool or test execution.")
-        print("Check the logs above for details.")
-        sys.exit(1)
+    try:
+        with httpx.Client() as client:
+            session_id = initialize_session(client, args.mcp_url)
+
+            if args.list_tools:
+                status = list_tools(client, args.mcp_url, session_id)
+                if status != 0 or not args.tool:
+                    return status
+
+            return call_tool(client, args.mcp_url, session_id, args.tool, tool_args)
+    except httpx.ConnectError as exc:
+        print(f"Could not connect to MCP server at {args.mcp_url}: {exc}")
+        print("Start the environment first with: uv run hud dev --port 8765")
+        return 1
+    except httpx.HTTPStatusError as exc:
+        print(f"MCP request failed: {exc}")
+        if exc.response.text:
+            print(exc.response.text)
+        return 1
+    except KeyboardInterrupt:
+        print("\nInterrupted.")
+        return 130
+    except Exception as exc:
+        print(f"Fatal error: {exc}")
+        return 1
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("\n\nTest interrupted by user.")
-        sys.exit(130)
-    except Exception as e:
-        print(f"\n\nFatal error: {e}")
-        import traceback
-        traceback.print_exc()
-        sys.exit(1)
+    sys.exit(main())
