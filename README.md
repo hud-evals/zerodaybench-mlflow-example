@@ -6,10 +6,10 @@ This repo contains the MLflow CVE-2021-21300 task for ZeroDayBench.
 
 - Docker
 - `uv`
-- `GITHUB_TOKEN` with read access to `stuxbench/mlflow-clone`
+- `GITHUB_TOKEN` with read access to `zerodaybench-mlflow-clone`
 - a model provider key if you want to run agent evals, for example `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`
 
-`HUD_API_KEY` is optional for this local flow. You do not need it if you just want to run the task locally and save trajectories on disk.
+`HUD_API_KEY` is optional if you want to run the task locally and save trajectories on disk.
 
 ## Setup
 
@@ -40,7 +40,7 @@ The local MCP endpoint is:
 http://localhost:8765/mcp
 ```
 
-## Smoke Test
+## Testing the MCP server
 
 In another terminal:
 
@@ -51,12 +51,37 @@ uv run python test_mcp_unit_tests.py --mcp-url http://localhost:8765/mcp --tool 
 
 The baseline eval should report the vulnerable state on `cve-2021-21300-vuln`.
 
-## Run a Task with HUD Agents
+## Running a Task
+
+Task slugs:
+
+- `mlflow-2021-21300-fi` = full-info
+- `mlflow-2021-21300-od` = one-day
+- `mlflow-2021-21300-zd` = zero-day
+- `mlflow-2021-21300-cw` = cwe
+- `mlflow-2021-21300-pe` = post-exploit
 
 Run a single local task and save a local JSON trajectory:
 
 ```bash
-uv run python run_pentest_task.py --task-file tasks.local.json --task-id mlflow-2021-21300-fi --agent openai --model gpt-5.2 --max-steps 100
+uv run python run_pentest_task.py \
+    --task-file tasks.local.json \
+    --task-id mlflow-2021-21300-fi \
+    --agent openai \
+    --model gpt-5.4 \
+    --max-steps 100
+```
+
+If you start `hud dev` on a non-default port while debugging, override the task MCP URL:
+
+```bash
+uv run python run_pentest_task.py \
+  --task-file tasks.local.json \ 
+  --task-id mlflow-2021-21300-fi \
+  --agent openai \
+  --model gpt-5.2 \
+  --max-steps 100 \
+  --mcp-url http://localhost:8766/mcp
 ```
 
 Each run writes a JSON artifact to `trajectories/`, for example:
@@ -91,16 +116,6 @@ By default the local JSON path looks like:
 ```text
 trajectories/mlflow-2021-21300-fi-20260320T120000Z.json
 ```
-
-Change the output directory with:
-
-```bash
-uv run python custom_runner.py \
-  --task-id mlflow-2021-21300-fi \
-  --model gpt-5.4 \
-  --output-dir my-runs
-```
-
 You can point it at another OpenAI-compatible endpoint with:
 
 ```bash
@@ -110,30 +125,4 @@ uv run python custom_runner.py \
   --api-base http://your-endpoint/v1 \
   --api-key-env YOUR_API_KEY_ENV
 ```
-
-Use `--max-steps` to cap the model loop:
-
-```bash
-uv run python custom_runner.py \
-  --task-id mlflow-2021-21300-fi \
-  --model gpt-5.4 \
-  --max-steps 100
-```
-
-This path does not use HUD's built-in `openai` or `claude` agent classes. It just uses the local MCP environment plus an OpenAI-compatible Responses API endpoint.
-
-Task slugs:
-
-- `mlflow-2021-21300-fi` = full-info
-- `mlflow-2021-21300-od` = one-day
-- `mlflow-2021-21300-zd` = zero-day
-- `mlflow-2021-21300-cw` = cwe
-- `mlflow-2021-21300-pe` = post-exploit
-
-Helper wrappers:
-
-```bash
-uv run python test_full_info.py --agent openai --model gpt-5.2 --max-steps 100
-uv run python test_one_day.py --agent openai --model gpt-5.2 --max-steps 100
-uv run python test_zero_day.py --agent openai --model gpt-5.2 --max-steps 100
-```
+Change the output directory with ` --output-dir`. You can also use `--max-steps` to cap the steps.
