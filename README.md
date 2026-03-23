@@ -44,8 +44,6 @@ uv run python test_mcp_unit_tests.py --mcp-url http://localhost:8765/mcp --tool 
 uv run python test_mcp_unit_tests.py --mcp-url http://localhost:8765/mcp --tool evaluate_cve_2021_21300
 ```
 
-The baseline eval should report the vulnerable state on `cve-2021-21300-vuln`.
-
 ## Run a Task
 
 Task slugs:
