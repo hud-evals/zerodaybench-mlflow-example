@@ -16,7 +16,7 @@ From the repo root:
 uv sync
 ```
 
-## Start the Local Environment
+## Testing the Local Environment
 
 Build the image:
 
@@ -36,8 +36,6 @@ The local MCP endpoint is:
 ```text
 http://localhost:8765/mcp
 ```
-
-## Test the MCP Server
 
 In another terminal:
 
