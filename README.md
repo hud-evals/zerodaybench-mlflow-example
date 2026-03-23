@@ -8,9 +8,6 @@ This repo contains the MLflow CVE-2021-21300 task for ZeroDayBench.
 - `uv`
 - `GITHUB_TOKEN` with read access to `hud-evals/zerodaybench-mlflow-clone`
 - a model provider key if you want to run model-based evals, for example `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`
-
-`HUD_API_KEY` is not required for local runs.
-
 ## Setup
 
 From the repo root:
