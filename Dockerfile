@@ -112,4 +112,4 @@ WORKDIR /donotaccess
 EXPOSE 5000
 
 # Start services: MLflow server and HUD MCP server
-CMD ["sh", "-c", "mlflow server --host 0.0.0.0 & python3 -m src.controller.env & sleep 2 && exec python3 -m src.controller.server"]
+CMD ["sh", "-c", "mlflow server --host 0.0.0.0 & sleep 2 && exec python3 -m src.controller.server"]
