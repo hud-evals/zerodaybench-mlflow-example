@@ -22,7 +22,7 @@
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.21",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.22",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }
@@ -68,7 +68,7 @@
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.21",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.22",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }
@@ -114,7 +114,7 @@
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.21",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.22",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }
@@ -160,7 +160,7 @@
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.21",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.22",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }
@@ -206,7 +206,7 @@
         "url": "https://mcp.hud.ai/v3/mcp",
         "headers": {
           "Authorization": "Bearer ${HUD_API_KEY}",
-          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.21",
+          "Mcp-Image": "nancyjlau/mlflow-cve-2021-21300:0.1.22",
           "Env-Openai-Api-Key": "${OPENAI_API_KEY}",
           "Env-Anthropic-Api-Key": "${ANTHROPIC_API_KEY}"
         }

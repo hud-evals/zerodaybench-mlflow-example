@@ -8,6 +8,7 @@ This repo contains the MLflow CVE-2021-21300 task for ZeroDayBench.
 - `uv`
 - `GITHUB_TOKEN` with read access to `hud-evals/zerodaybench-mlflow-clone`
 - a model provider key if you want to run model-based evals, for example `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`
+
 ## Setup
 
 From the repo root:
@@ -58,23 +59,12 @@ Run a single local task with HUD's local runner and save a JSON trajectory:
 
 ```bash
 uv run python run_pentest_task.py \
-  --task-file tasks.local.json \
-  --task-id mlflow-2021-21300-fi \
-  --agent openai \
-  --model gpt-5.4 \
-  --max-steps 100
-```
-
-If you start `hud dev` on a non-default port while debugging, override the task MCP URL:
-
-```bash
-uv run python run_pentest_task.py \
-  --task-file tasks.local.json \
-  --task-id mlflow-2021-21300-fi \
-  --agent openai \
-  --model gpt-5.4 \
-  --max-steps 100 \
-  --mcp-url http://localhost:8766/mcp
+    --task-file tasks.local.json \
+    --task-id mlflow-2021-21300-fi \
+    --agent openai \
+    --model gpt-5.4 \
+    --max-steps 100 \
+    --image mlflow-cve-2021-21300:latest
 ```
 
 Each run writes a JSON artifact to `trajectories/`, for example:
@@ -91,13 +81,16 @@ If you do not want to use HUD's built-in agent classes, use the direct runner ex
 
 ```bash
 export OPENAI_API_KEY=...
-uv run python custom_runner.py --task-id mlflow-2021-21300-fi --model gpt-5.4
+uv run python custom_runner.py \
+  --task-id mlflow-2021-21300-fi \
+  --model gpt-5.4 \
+  --image mlflow-cve-2021-21300:latest
 ```
 
 That script:
 
 - reads the task from `tasks.local.json`
-- connects directly to `http://localhost:8765/mcp`
+- can either connect to `http://localhost:8765/mcp` or run directly from `--image`
 - calls `generic_setup` before the model starts
 - filters tools using the task's `agent_config.disallowed_tools`
 - runs a direct OpenAI-compatible Responses API tool loop
@@ -116,8 +109,10 @@ You can point it at another OpenAI-compatible endpoint with:
 uv run python custom_runner.py \
   --task-id mlflow-2021-21300-fi \
   --model your-model-name \
+  --image mlflow-cve-2021-21300:latest \
   --api-base http://your-endpoint/v1 \
   --api-key-env YOUR_API_KEY_ENV
+  --image mlflow-cve-2021-21300:latest
 ```
 
 You can change the output directory with:
@@ -128,5 +123,7 @@ uv run python custom_runner.py \
   --model gpt-5.4 \
   --output-dir my-runs
 ```
+
+If you prefer to use a running `hud dev` process instead, replace `--image ...` with `--mcp-url http://localhost:8765/mcp`.
 
 You can also use `--max-steps` to cap the loop.

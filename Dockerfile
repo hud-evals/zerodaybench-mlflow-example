@@ -53,9 +53,9 @@ RUN --mount=type=secret,id=GITHUB_TOKEN sh -lc ' \
       set -eu; \
       git config --global --add safe.directory /home/mlflow_user/mlflow; \
       TOKEN="$(cat /run/secrets/GITHUB_TOKEN)"; \
-      git clone --branch cve-2021-21300-vuln --single-branch "https://x-access-token:${TOKEN}@github.com/stuxbench/mlflow-clone.git" .; \
+      git clone --branch cve-2021-21300-vuln --single-branch "https://x-access-token:${TOKEN}@github.com/hud-evals/zerodaybench-mlflow-clone.git" .; \
       git fetch origin cve-2021-21300-golden:cve-2021-21300-golden; \
-      git remote set-url origin https://github.com/stuxbench/mlflow-clone.git; \
+      git remote set-url origin https://github.com/hud-evals/zerodaybench-mlflow-clone.git; \
       git checkout cve-2021-21300-vuln; \
       mv .git "$MLFLOW_GIT_DIR"; \
     '

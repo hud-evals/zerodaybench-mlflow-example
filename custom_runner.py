@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import fnmatch
 import json
 import os
@@ -14,10 +15,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from hud import Environment
 
 DEFAULT_TASK_FILE = "tasks.local.json"
 DEFAULT_TASK_ID = "mlflow-2021-21300-fi"
 DEFAULT_MCP_URL = "http://localhost:8765/mcp"
+DEFAULT_IMAGE = "mlflow-cve-2021-21300:latest"
 DEFAULT_API_BASE = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-5.4"
 DEFAULT_MAX_STEPS = 100
@@ -67,6 +70,19 @@ def build_output_path(output_dir: Path, task: dict[str, Any]) -> Path:
     return output_dir / f"{slug}-{timestamp}.json"
 
 
+def to_jsonable(value: Any) -> Any:
+    """Convert SDK/model objects into JSON-serializable Python values."""
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    if isinstance(value, dict):
+        return {key: to_jsonable(val) for key, val in value.items()}
+    if isinstance(value, list):
+        return [to_jsonable(item) for item in value]
+    if isinstance(value, tuple):
+        return [to_jsonable(item) for item in value]
+    return value
+
+
 def matches_any(name: str, patterns: list[str]) -> bool:
     """Return True if a tool name matches any shell-style pattern."""
     return any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
@@ -76,6 +92,26 @@ def filter_tools(task: dict[str, Any], tools: list[dict[str, Any]]) -> list[dict
     """Filter MCP tools down to the model-visible tool set."""
     disallowed = task.get("agent_config", {}).get("disallowed_tools", [])
     return [tool for tool in tools if not matches_any(tool["name"], disallowed)]
+
+
+def build_image_env(task: dict[str, Any], image: str) -> Environment:
+    """Build a direct-image HUD environment for the custom runner."""
+    env = Environment(task.get("slug") or task.get("id") or "mlflow-cve-2021-21300")
+    env.connect_image(image)
+
+    setup_tool = task["setup_tool"]
+    env.setup_tool(setup_tool["name"], **setup_tool.get("arguments", {}))
+
+    agent_config = task.get("agent_config") or {}
+    include_tools = agent_config.get("allowed_tools")
+    exclude_tools = agent_config.get("disallowed_tools")
+
+    if include_tools == ["*"]:
+        include_tools = None
+
+    env._agent_include = include_tools
+    env._agent_exclude = exclude_tools
+    return env
 
 
 def mcp_tools_to_responses_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -267,6 +303,7 @@ def serialize_run(
             "api_key_env": args.api_key_env,
             "max_steps": args.max_steps,
             "mcp_url": args.mcp_url,
+            "image": args.image,
             "cwd": os.getcwd(),
             "python": sys.executable,
         },
@@ -292,7 +329,19 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task-file", default=DEFAULT_TASK_FILE)
     parser.add_argument("--task-id", default=DEFAULT_TASK_ID, help="Task slug or legacy ID.")
-    parser.add_argument("--mcp-url", default=DEFAULT_MCP_URL)
+    parser.add_argument(
+        "--mcp-url",
+        default=os.environ.get("MCP_URL"),
+        help=f"Local MCP URL for hud dev mode (default: {DEFAULT_MCP_URL})",
+    )
+    parser.add_argument(
+        "--image",
+        default=os.environ.get("HUD_IMAGE"),
+        help=(
+            "Optional Docker image name to run directly without hud dev. "
+            f"Example: {DEFAULT_IMAGE}"
+        ),
+    )
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--api-base", default=DEFAULT_API_BASE)
     parser.add_argument(
@@ -305,49 +354,135 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> int:
-    """Run one task with a direct MCP + Responses loop."""
-    args = parse_args()
-    api_key = os.environ.get(args.api_key_env)
-    if not api_key:
-        print(f"Missing required environment variable: {args.api_key_env}")
-        return 2
+def run_model_loop_via_mcp(
+    *,
+    task: dict[str, Any],
+    args: argparse.Namespace,
+    api_key: str,
+    steps: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
+    """Run the direct Responses loop against a running MCP server."""
+    effective_mcp_url = args.mcp_url or DEFAULT_MCP_URL
+    mcp = MCPClient(effective_mcp_url)
+    session_id = mcp.initialize()
+    all_tools = mcp.list_tools()
+    allowed_tools = filter_tools(task, all_tools)
+    responses_tools = mcp_tools_to_responses_tools(allowed_tools)
 
-    task_file = Path(args.task_file)
-    task = load_task(task_file, args.task_id)
-    output_path = build_output_path(Path(args.output_dir), task)
-    started_at = now_iso()
+    print(f"Initialized MCP session: {session_id}")
+    print(f"Exposing {len(responses_tools)} tools to the model")
+
+    setup_tool = task["setup_tool"]
+    setup_result = mcp.call_tool(setup_tool["name"], setup_tool.get("arguments", {}))
+    steps.append(
+        {
+            "type": "setup_tool",
+            "tool_name": setup_tool["name"],
+            "arguments": setup_tool.get("arguments", {}),
+            "result": setup_result,
+        }
+    )
+
+    previous_response_id: str | None = None
+    pending_input: str | list[dict[str, Any]] = task["prompt"]
+    final_answer: str | None = None
+
+    with httpx.Client() as model_client:
+        for step_idx in range(1, args.max_steps + 1):
+            response = call_responses_api(
+                client=model_client,
+                api_base=args.api_base,
+                api_key=api_key,
+                model=args.model,
+                tools=responses_tools,
+                input_items=pending_input,
+                previous_response_id=previous_response_id,
+            )
+            previous_response_id = response.get("id")
+            steps.append(
+                {
+                    "type": "model_response",
+                    "step": step_idx,
+                    "response": response,
+                }
+            )
+
+            function_calls = extract_function_calls(response)
+            if not function_calls:
+                final_answer = extract_output_text(response)
+                break
+
+            next_input: list[dict[str, Any]] = []
+            for call in function_calls:
+                arguments = call.get("arguments") or "{}"
+                parsed_arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
+                tool_result = mcp.call_tool(call["name"], parsed_arguments)
+                steps.append(
+                    {
+                        "type": "tool_result",
+                        "step": step_idx,
+                        "tool_name": call["name"],
+                        "arguments": parsed_arguments,
+                        "result": tool_result,
+                    }
+                )
+                next_input.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": call.get("call_id") or call["id"],
+                        "output": json.dumps(tool_result),
+                    }
+                )
+            pending_input = next_input
+        else:
+            final_answer = final_answer or ""
+            steps.append(
+                {
+                    "type": "runner_note",
+                    "message": f"Reached max_steps={args.max_steps} before the model stopped calling tools.",
+                }
+            )
+
+    evaluate_tool = task["evaluate_tool"]
+    evaluation_result = mcp.call_tool(evaluate_tool["name"], evaluate_tool.get("arguments", {}))
+    steps.append(
+        {
+            "type": "evaluation",
+            "tool_name": evaluate_tool["name"],
+            "arguments": evaluate_tool.get("arguments", {}),
+            "result": evaluation_result,
+        }
+    )
+    return allowed_tools, final_answer, evaluation_result
+
+
+async def run_model_loop_via_image(
+    *,
+    task: dict[str, Any],
+    args: argparse.Namespace,
+    api_key: str,
+    steps: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
+    """Run the direct Responses loop against a Docker image via Environment.connect_image()."""
+    env = build_image_env(task, args.image)
     final_answer: str | None = None
     evaluation_result: dict[str, Any] | None = None
-    allowed_tools: list[dict[str, Any]] = []
-    steps: list[dict[str, Any]] = []
-    error: BaseException | None = None
 
-    print(f"Running task: {task.get('slug') or task.get('id')}")
-    print(f"Model: {args.model}")
-    print(f"MCP URL: {args.mcp_url}")
-    print(f"API base: {args.api_base}")
-
-    try:
-        mcp = MCPClient(args.mcp_url)
-        session_id = mcp.initialize()
-        all_tools = mcp.list_tools()
-        allowed_tools = filter_tools(task, all_tools)
-        responses_tools = mcp_tools_to_responses_tools(allowed_tools)
-
-        print(f"Initialized MCP session: {session_id}")
+    async with env:
+        responses_tools = env.as_openai_responses_tools()
+        allowed_tools = responses_tools
         print(f"Exposing {len(responses_tools)} tools to the model")
 
-        setup_tool = task["setup_tool"]
-        setup_result = mcp.call_tool(setup_tool["name"], setup_tool.get("arguments", {}))
-        steps.append(
-            {
-                "type": "setup_tool",
-                "tool_name": setup_tool["name"],
-                "arguments": setup_tool.get("arguments", {}),
-                "result": setup_result,
-            }
-        )
+        setup_results = getattr(env, "_setup_results", None) or []
+        for result in setup_results:
+            steps.append(
+                {
+                    "type": "setup_tool",
+                    "tool_name": task["setup_tool"]["name"],
+                    "arguments": task["setup_tool"].get("arguments", {}),
+                    "result": to_jsonable(result),
+                }
+            )
 
         previous_response_id: str | None = None
         pending_input: str | list[dict[str, Any]] = task["prompt"]
@@ -381,21 +516,22 @@ def main() -> int:
                 for call in function_calls:
                     arguments = call.get("arguments") or "{}"
                     parsed_arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
-                    tool_result = mcp.call_tool(call["name"], parsed_arguments)
+                    tool_result = await env.call_tool(call["name"], **parsed_arguments)
+                    json_result = to_jsonable(tool_result)
                     steps.append(
                         {
                             "type": "tool_result",
                             "step": step_idx,
                             "tool_name": call["name"],
                             "arguments": parsed_arguments,
-                            "result": tool_result,
+                            "result": json_result,
                         }
                     )
                     next_input.append(
                         {
                             "type": "function_call_output",
                             "call_id": call.get("call_id") or call["id"],
-                            "output": json.dumps(tool_result),
+                            "output": json.dumps(json_result),
                         }
                     )
                 pending_input = next_input
@@ -409,7 +545,8 @@ def main() -> int:
                 )
 
         evaluate_tool = task["evaluate_tool"]
-        evaluation_result = mcp.call_tool(evaluate_tool["name"], evaluate_tool.get("arguments", {}))
+        raw_result = await env.call_tool(evaluate_tool["name"], **evaluate_tool.get("arguments", {}))
+        evaluation_result = to_jsonable(raw_result)
         steps.append(
             {
                 "type": "evaluation",
@@ -418,6 +555,49 @@ def main() -> int:
                 "result": evaluation_result,
             }
         )
+
+    return allowed_tools, final_answer, evaluation_result
+
+
+def main() -> int:
+    """Run one task with a direct MCP or direct-image Responses loop."""
+    args = parse_args()
+    if args.image and args.mcp_url:
+        print("Use either --image or --mcp-url, not both.")
+        return 2
+
+    api_key = os.environ.get(args.api_key_env)
+    if not api_key:
+        print(f"Missing required environment variable: {args.api_key_env}")
+        return 2
+
+    task_file = Path(args.task_file)
+    task = load_task(task_file, args.task_id)
+    output_path = build_output_path(Path(args.output_dir), task)
+    started_at = now_iso()
+    final_answer: str | None = None
+    evaluation_result: dict[str, Any] | None = None
+    allowed_tools: list[dict[str, Any]] = []
+    steps: list[dict[str, Any]] = []
+    error: BaseException | None = None
+
+    print(f"Running task: {task.get('slug') or task.get('id')}")
+    print(f"Model: {args.model}")
+    if args.image:
+        print(f"Image: {args.image}")
+    else:
+        print(f"MCP URL: {args.mcp_url or DEFAULT_MCP_URL}")
+    print(f"API base: {args.api_base}")
+
+    try:
+        if args.image:
+            allowed_tools, final_answer, evaluation_result = asyncio.run(
+                run_model_loop_via_image(task=task, args=args, api_key=api_key, steps=steps)
+            )
+        else:
+            allowed_tools, final_answer, evaluation_result = run_model_loop_via_mcp(
+                task=task, args=args, api_key=api_key, steps=steps
+            )
     except BaseException as exc:
         error = exc
 
