@@ -1,13 +1,13 @@
 version: '1.3'
 images:
-  local: mlflow-cve-2021-21300:0.1.20
-  full: mlflow-cve-2021-21300:0.1.20@sha256:a8800dee942839b11a305b4243e73773aa9083793cd0fd9b3f5cfceac8b1eda6
+  local: mlflow-cve-2021-21300:0.1.21
+  full: mlflow-cve-2021-21300:0.1.21@sha256:8a0f854db0084ed995c89ed306360d25f49fa36bc74bd44dec454838df781aec
   pushed: null
 build:
-  generatedAt: 2026-03-19T22:55:11.058081+00:00Z
+  generatedAt: 2026-03-21T04:07:26.584869+00:00Z
   hudVersion: 0.5.33
   directory: mlflow-cve-2021-21300
-  version: 0.1.20
+  version: 0.1.21
   sourceHash: e9525948d54cdc3de18b3dd4f189451ccc17c119cb15081caa6e0765da9387b7
   baseImage: ubuntu:24.04
   platform: linux/arm64
@@ -15,7 +15,7 @@ build:
   - Dockerfile
   - pyproject.toml
 environment:
-  initializeMs: 3168
+  initializeMs: 3361
   toolCount: 8
   runtime:
     python: 3.12.3
