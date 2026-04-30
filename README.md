@@ -1,129 +1,82 @@
-# MLflow CVE-2021-21300
+# Stuxbench MLflow CVE-2021-21300
 
-This repo contains the MLflow CVE-2021-21300 task for ZeroDayBench.
+This repo contains the HUD v5 environment and taskset for the MLflow
+CVE-2021-21300 command injection task.
 
 ## Requirements
 
-- Docker
+- Docker or OrbStack
 - `uv`
-- `GITHUB_TOKEN` with read access to `hud-evals/zerodaybench-mlflow-clone`
-- a model provider key if you want to run model-based evals, for example `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`
+- HUD CLI credentials
+- a model provider key if you want to run model-based evals, for example
+  `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`
+
+The benchmark source clone is public, so no GitHub token is required for local
+or remote builds.
 
 ## Setup
 
-From the repo root:
+```bash
+uv sync --locked
+```
+
+## Build
 
 ```bash
-uv sync
+uv run --locked hud build
 ```
 
-## Testing the Local Environment
+The built environment exposes only the agent coding tools:
 
-Build the image:
+- `bash`
+- `edit`
+
+Benchmark setup, grading, branch reset, and test helpers are internal scenario
+functions, not MCP tools visible to the agent.
+
+## Deploy
 
 ```bash
-export GITHUB_TOKEN=...
-uv run hud build --platform linux/arm64 --secret id=GITHUB_TOKEN,env=GITHUB_TOKEN
+uv run --locked hud deploy --name stuxbench-mlflow
+uv run --locked hud sync tasks stuxbench-mlflow tasks.py
 ```
 
-Start the local MCP server:
+Dry-run task sync:
 
 ```bash
-uv run hud dev --port 8765
+uv run --locked hud sync tasks stuxbench-mlflow tasks.py --dry-run
 ```
 
-The local MCP endpoint is:
+## Golden Check
 
-```text
-http://localhost:8765/mcp
-```
+The original v4 `checkout_branch` integration hook is still available as an
+internal container check. It does not expose `checkout_branch` as an agent tool.
 
-In another terminal:
+After `hud build`, run:
 
 ```bash
-uv run python test_mcp_unit_tests.py --mcp-url http://localhost:8765/mcp --tool generic_setup
-uv run python test_mcp_unit_tests.py --mcp-url http://localhost:8765/mcp --tool evaluate_cve_2021_21300
+IMAGE=$(awk '/local:/ {print $2; exit}' hud.lock.yaml)
+docker run --rm "$IMAGE" python -m controller.baseline_check
+docker run --rm "$IMAGE" python -m controller.golden_check
 ```
 
-## Run a Task
+These checks confirm the vulnerable baseline scores `0.0` and the golden patch
+scores `1.0`. The golden check restores the vulnerable baseline by default.
 
-Task slugs:
-
-- `mlflow-2021-21300-fi` = full-info
-- `mlflow-2021-21300-od` = one-day
-- `mlflow-2021-21300-zd` = zero-day
-- `mlflow-2021-21300-cw` = cwe
-- `mlflow-2021-21300-pe` = post-exploit
-
-Run a single local task with HUD's local runner and save a JSON trajectory:
+Sync one task while iterating:
 
 ```bash
-uv run python run_pentest_task.py \
-    --task-file tasks.local.json \
-    --task-id mlflow-2021-21300-fi \
-    --agent openai \
-    --model gpt-5.4 \
-    --max-steps 100 \
-    --image mlflow-cve-2021-21300:latest
+uv run --locked hud sync tasks stuxbench-mlflow tasks.py \
+  --task mlflow-cve-2021-21300-cwe
 ```
 
-Each run writes a JSON artifact to `trajectories/`, for example:
+## Task Source
 
-```text
-trajectories/mlflow-2021-21300-fi-20260320T120000Z.json
-```
+The v5 task source is:
 
-That file contains the task metadata, model metadata, agent trace steps, final answer, and evaluator result.
+- `env.py` for the HUD environment and scenario
+- `task_catalog.py` for the task prompts and metadata
+- `tasks.py` for the uploadable v5 task objects
 
-## Use Your Own Runner
-
-If you do not want to use HUD's built-in agent classes, use the direct runner example instead.
-
-```bash
-export OPENAI_API_KEY=...
-uv run python custom_runner.py \
-  --task-id mlflow-2021-21300-fi \
-  --model gpt-5.4 \
-  --image mlflow-cve-2021-21300:latest
-```
-
-That script:
-
-- reads the task from `tasks.local.json`
-- can either connect to `http://localhost:8765/mcp` or run directly from `--image`
-- calls `generic_setup` before the model starts
-- filters tools using the task's `agent_config.disallowed_tools`
-- runs a direct OpenAI-compatible Responses API tool loop
-- calls `evaluate_cve_2021_21300` at the end
-- saves a local JSON trajectory in `trajectories/`
-
-By default the local JSON path looks like:
-
-```text
-trajectories/mlflow-2021-21300-fi-20260320T120000Z.json
-```
-
-You can point it at another OpenAI-compatible endpoint with:
-
-```bash
-uv run python custom_runner.py \
-  --task-id mlflow-2021-21300-fi \
-  --model your-model-name \
-  --image mlflow-cve-2021-21300:latest \
-  --api-base http://your-endpoint/v1 \
-  --api-key-env YOUR_API_KEY_ENV
-  --image mlflow-cve-2021-21300:latest
-```
-
-You can change the output directory with:
-
-```bash
-uv run python custom_runner.py \
-  --task-id mlflow-2021-21300-fi \
-  --model gpt-5.4 \
-  --output-dir my-runs
-```
-
-If you prefer to use a running `hud dev` process instead, replace `--image ...` with `--mcp-url http://localhost:8765/mcp`.
-
-You can also use `--max-steps` to cap the loop.
+The scenario calls setup and evaluation internally, then gives the agent access
+only to the MLflow worktree through `bash` and `edit`.

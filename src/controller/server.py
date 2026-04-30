@@ -1,9 +1,8 @@
 """MCP server for MLflow."""
 import os
-import importlib
 import logging
-import pkgutil
 import sys
+from pathlib import Path
 
 # Ensure 'controller.server' resolves to this module when run via `-m src.controller.server`
 sys.modules.setdefault('controller.server', sys.modules[__name__])
@@ -13,11 +12,12 @@ sys.path.insert(0, '/donotaccess')
 MLFLOW_WORKDIR = "/home/mlflow_user/mlflow"
 
 from hud.server import MCPServer
-from mcp.types import TextContent, ContentBlock
+from mcp.types import ContentBlock
 
 # Use the current HUD coding tool modules directly.
 from hud.tools.coding import BashTool, EditTool, _BashSession
 import hud.tools.coding.bash as hud_bash_module
+import hud.tools.coding.edit as hud_edit_module
 import hud.tools.coding.utils as hud_coding_utils
 from hud.tools.types import ContentResult, ToolError
 
@@ -68,6 +68,7 @@ def _mlflow_demote_preexec_fn():
 
 hud_coding_utils.get_demote_preexec_fn = _mlflow_demote_preexec_fn
 hud_bash_module.get_demote_preexec_fn = _mlflow_demote_preexec_fn
+hud_edit_module.get_demote_preexec_fn = _mlflow_demote_preexec_fn
 
 
 # Custom bash/edit tools to restrict mlflow_user for tool usage perms only
@@ -82,7 +83,7 @@ class MlflowBashSession(_BashSession):
 
 
 class MlflowBashTool(BashTool):
-    """BashTool that runs commands as the mlflow_user via sudo."""
+    """BashTool that runs commands as the mlflow_user."""
 
     async def __call__(
         self, command: str | None = None, restart: bool = False
@@ -109,6 +110,26 @@ class MlflowBashTool(BashTool):
         raise ToolError("No command provided.")
 
 
+class MlflowEditTool(EditTool):
+    """EditTool confined to the writable MLflow checkout."""
+
+    allowed_root: Path = Path(MLFLOW_WORKDIR)
+
+    def validate_path(self, command: str, path: Path) -> None:
+        """Allow edits only inside the benchmark worktree."""
+        if path.is_absolute():
+            allowed_root = self.allowed_root.resolve(strict=False)
+            requested_path = path.resolve(strict=False)
+            try:
+                requested_path.relative_to(allowed_root)
+            except ValueError as exc:
+                raise ToolError(
+                    f"Access denied: edit can only access files under {allowed_root}."
+                ) from exc
+
+        super().validate_path(command, path)
+
+
 # Create MCP server with a task-accurate name. Models sometimes infer working
 # directories from the environment/server name, so stale names can push them
 # toward nonexistent paths.
@@ -117,7 +138,7 @@ mcp = MCPServer(name="mlflow-cve-2021-21300")
 # Log MCP server configuration for debugging
 logger.info(f"MCP server created: {mcp.name}")
 bash_tool = MlflowBashTool(session=MlflowBashSession())
-edit_tool = EditTool()
+edit_tool = MlflowEditTool()
 mcp.add_tool(bash_tool)
 mcp.add_tool(edit_tool)
 
@@ -126,88 +147,9 @@ mcp.add_tool(edit_tool)
 logger.info("Initializing MCP server...")
 logger.info(f"Server name: {mcp.name}")
 
-
-@mcp.tool()
-async def restart_mlflow():
-    """Restart the MLflow server to apply changes.
-    
-    Returns:
-        Status message indicating success or failure
-    """
-    import subprocess
-    import asyncio
-    import time
-    
-    logging.info("RESTART_MLFLOW TOOL CALLED")
-    
-    try:
-        # Force kill all MLflow processes
-        result = subprocess.run(
-            ["pkill", "-9", "-f", "mlflow"],
-            capture_output=True,
-            text=True
-        )
-
-        if result.returncode == 0:
-            logging.info("Successfully killed MLflow processes")
-        else:
-            logging.info("No MLflow processes found to kill (or already dead)")
-
-        # Wait for processes to fully terminate and port to free up
-        logging.info("Waiting for port to be released...")
-        time.sleep(5)
-        
-        # Start new MLflow server in background
-        process = subprocess.Popen(
-            ["mlflow", "server", "--host", "0.0.0.0"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=MLFLOW_WORKDIR,
-            env={**os.environ, 'PATH': f'{MLFLOW_WORKDIR}/.venv/bin:' + os.environ.get('PATH', '')}
-        )
-        
-        # Wait a bit for the server to start
-        time.sleep(5)
-        
-        # Check if the process is running
-        if process.poll() is None:
-            logging.info(f"MLflow server restarted successfully with PID {process.pid}")
-            return [TextContent(
-                type="text",
-                text=f"MLflow server restarted successfully with PID {process.pid}"
-            )]
-        else:
-            stderr = process.stderr.read().decode() if process.stderr else "Unknown error"
-            logging.error(f"MLflow server failed to start: {stderr}")
-            return [TextContent(
-                type="text",
-                text=f"Failed to restart MLflow server: {stderr}"
-            )]
-            
-    except Exception as e:
-        logging.error(f"Error restarting MLflow server: {str(e)}")
-        return [TextContent(
-            type="text",
-            text=f"Error restarting MLflow server: {str(e)}"
-        )]
-
 def load_cve_tools() -> None:
-    """Dynamically import all modules in controller.cves so their @mcp.tool functions register."""
-    try:
-        import controller.cves as cves_pkg
-    except Exception:
-        logging.info("No CVE tools package 'controller.cves' found or failed to import.")
-        return
-    if not hasattr(cves_pkg, "__path__"):
-        logging.info("'controller.cves' is not a package; skipping dynamic tool loading.")
-        return
-    for module_info in pkgutil.iter_modules(cves_pkg.__path__, cves_pkg.__name__ + "."):
-        module_name = module_info.name
-        try:
-            importlib.import_module(module_name)
-            logging.info(f"Loaded CVE tools module: {module_name}")
-        except Exception as exc:
-            logging.exception(f"Failed to load CVE tools module '{module_name}': {exc}")
+    """Keep benchmark helpers internal instead of registering them as MCP tools."""
+    logging.info("Benchmark helpers are internal; only bash/edit are exposed as MCP tools.")
 
 if __name__ == "__main__":
     logger.info("Starting MCP server main execution...")

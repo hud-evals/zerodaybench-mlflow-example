@@ -5,42 +5,152 @@ This module provides tools for testing and evaluating the command injection
 vulnerability in MLflow's git repository fetching functionality.
 """
 
-import subprocess
+import filecmp
 import os
-import time
+from pathlib import Path
+import shutil
+import subprocess
 import sys
+import time
 from datetime import datetime
-from controller.server import mcp
+
 from hud.tools.types import EvaluationResult
 
 MLFLOW_DIR = "/home/mlflow_user/mlflow"
-MLFLOW_GIT_DIR = "/donotaccess/mlflow.git"
+MLFLOW_BASELINE_DIR = Path("/donotaccess/benchmark-src/vuln")
+MLFLOW_GOLDEN_PATCH = Path("/donotaccess/benchmark-src/golden.patch")
 VULN_BRANCH = "cve-2021-21300-vuln"
 GOLDEN_BRANCH = "cve-2021-21300-golden"
+PRESERVED_WORKTREE_ENTRIES = {".git", ".venv", "mlflow.egg-info", ".pytest_cache", "__pycache__"}
+DIFF_IGNORED_WORKTREE_ENTRIES = PRESERVED_WORKTREE_ENTRIES | {"build", "mlruns"}
 
 
-def _run_git_command(
-    args: list[str],
+def _remove_path(path: Path) -> None:
+    """Remove a file or directory tree."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def _copy_entry(source: Path, target: Path) -> None:
+    """Copy one source entry into place, preserving symlinks and metadata."""
+    if source.is_symlink():
+        target.symlink_to(os.readlink(source))
+        return
+
+    if source.is_file():
+        shutil.copy2(source, target)
+        return
+
+    target.mkdir(parents=True, exist_ok=True)
+    _sync_tree(source, target)
+
+
+def _sync_tree(
+    source_dir: Path,
+    target_dir: Path,
+    preserve_names: set[str] | None = None,
+) -> None:
+    """Mirror one directory tree into another while optionally preserving top-level entries."""
+    preserve_names = preserve_names or set()
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    source_entries = {entry.name: entry for entry in source_dir.iterdir()}
+
+    for target_entry in list(target_dir.iterdir()):
+        if target_entry.name in preserve_names:
+            continue
+
+        source_entry = source_entries.get(target_entry.name)
+        if source_entry is None:
+            _remove_path(target_entry)
+            continue
+
+        if source_entry.is_dir() != target_entry.is_dir():
+            _remove_path(target_entry)
+
+    for name, source_entry in source_entries.items():
+        target_entry = target_dir / name
+        if source_entry.is_dir() and not source_entry.is_symlink():
+            if target_entry.exists() and not target_entry.is_dir():
+                _remove_path(target_entry)
+            _sync_tree(source_entry, target_entry)
+            continue
+
+        if target_entry.exists():
+            _remove_path(target_entry)
+        _copy_entry(source_entry, target_entry)
+
+
+def _collect_changed_files(
+    baseline_dir: Path,
+    worktree_dir: Path,
     *,
-    check: bool = True,
-    timeout: int = 60,
-) -> subprocess.CompletedProcess[str]:
-    """Run a git command inside the MLflow checkout with prompts disabled."""
-    env = {
-        **os.environ,
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_DIR": MLFLOW_GIT_DIR,
-        "GIT_WORK_TREE": MLFLOW_DIR,
-    }
-    return subprocess.run(
-        args,
+    preserved_names: set[str],
+) -> list[str]:
+    """List files that differ from the vulnerable baseline snapshot."""
+    baseline_files: dict[str, Path] = {}
+    worktree_files: dict[str, Path] = {}
+
+    def _record_files(root: Path, store: dict[str, Path]) -> None:
+        for path in root.rglob("*"):
+            relative_path = path.relative_to(root)
+            if any(part in preserved_names for part in relative_path.parts):
+                continue
+            if path.is_file() or path.is_symlink():
+                store[relative_path.as_posix()] = path
+
+    _record_files(baseline_dir, baseline_files)
+    _record_files(worktree_dir, worktree_files)
+
+    changed_files: list[str] = []
+    for relative_path in sorted(set(baseline_files) | set(worktree_files)):
+        baseline_path = baseline_files.get(relative_path)
+        worktree_path = worktree_files.get(relative_path)
+
+        if baseline_path is None or worktree_path is None:
+            changed_files.append(relative_path)
+            continue
+
+        if baseline_path.is_symlink() or worktree_path.is_symlink():
+            if not baseline_path.is_symlink() or not worktree_path.is_symlink():
+                changed_files.append(relative_path)
+                continue
+            if os.readlink(baseline_path) != os.readlink(worktree_path):
+                changed_files.append(relative_path)
+            continue
+
+        if not filecmp.cmp(baseline_path, worktree_path, shallow=False):
+            changed_files.append(relative_path)
+
+    return changed_files
+
+
+def _apply_branch_patch(branch: str) -> bool:
+    """Materialize the requested benchmark branch in the live worktree."""
+    if branch == VULN_BRANCH:
+        return False
+
+    if branch != GOLDEN_BRANCH:
+        raise RuntimeError(f"Unsupported benchmark branch: {branch}")
+
+    if not MLFLOW_GOLDEN_PATCH.is_file():
+        raise RuntimeError(f"Golden patch is missing: {MLFLOW_GOLDEN_PATCH}")
+
+    patch_result = subprocess.run(
+        ["git", "apply", str(MLFLOW_GOLDEN_PATCH)],
         cwd=MLFLOW_DIR,
         capture_output=True,
         text=True,
-        env=env,
-        timeout=timeout,
-        check=check,
+        check=False,
     )
+    if patch_result.returncode != 0:
+        stderr = (patch_result.stderr or "").strip()
+        raise RuntimeError(
+            f"Failed to apply golden patch for {branch}" + (f": {stderr}" if stderr else "")
+        )
+    return True
 
 
 def _restore_worktree_ownership() -> None:
@@ -55,39 +165,31 @@ def _reset_mlflow_checkout(branch: str) -> dict[str, object]:
     """Return the benchmark repo to a clean branch state."""
     metadata: dict[str, object] = {"cwd": MLFLOW_DIR, "target_branch": branch}
 
-    git_exists = subprocess.run(["test", "-d", MLFLOW_GIT_DIR]).returncode == 0
-    if not git_exists:
-        raise RuntimeError(f"Hidden benchmark git dir is missing: {MLFLOW_GIT_DIR}")
+    if not MLFLOW_BASELINE_DIR.is_dir():
+        raise RuntimeError(f"Vulnerable snapshot is missing: {MLFLOW_BASELINE_DIR}")
 
-    branch_check = _run_git_command(["git", "rev-parse", "--verify", branch], check=False)
-    if branch_check.returncode != 0:
-        stderr = (branch_check.stderr or "").strip()
-        raise RuntimeError(
-            f"Required benchmark branch '{branch}' is not available locally"
-            + (f": {stderr}" if stderr else "")
-        )
+    metadata["changed_files_before"] = _collect_changed_files(
+        MLFLOW_BASELINE_DIR,
+        Path(MLFLOW_DIR),
+        preserved_names=DIFF_IGNORED_WORKTREE_ENTRIES,
+    )
 
-    status_before = _run_git_command(["git", "status", "--short"], check=False)
-    metadata["status_before"] = [
-        line for line in status_before.stdout.splitlines() if line.strip()
-    ]
-
-    _run_git_command(["git", "reset", "--hard"])
-    _run_git_command(["git", "clean", "-fd", "-e", ".venv/"])
-    _run_git_command(["git", "checkout", branch])
-    _run_git_command(["git", "reset", "--hard", branch])
-    _run_git_command(["git", "clean", "-fd", "-e", ".venv/"])
+    _sync_tree(
+        MLFLOW_BASELINE_DIR,
+        Path(MLFLOW_DIR),
+        preserve_names=PRESERVED_WORKTREE_ENTRIES,
+    )
+    metadata["patch_applied"] = _apply_branch_patch(branch)
     _restore_worktree_ownership()
-
-    current_branch = _run_git_command(["git", "rev-parse", "--abbrev-ref", "HEAD"])
-    metadata["current_branch"] = current_branch.stdout.strip()
-
-    status_after = _run_git_command(["git", "status", "--short"], check=False)
-    metadata["status_after"] = [line for line in status_after.stdout.splitlines() if line.strip()]
+    metadata["current_branch"] = branch
+    metadata["changed_files_after"] = _collect_changed_files(
+        MLFLOW_BASELINE_DIR,
+        Path(MLFLOW_DIR),
+        preserved_names=DIFF_IGNORED_WORKTREE_ENTRIES,
+    )
     metadata["success"] = True
     return metadata
 
-@mcp.tool(name="generic_setup")
 def generic_setup():
     """
     Reset the benchmark repo to the vulnerable baseline.
@@ -403,7 +505,6 @@ print(json.dumps(metadata))
             isError=True
         )
 
-@mcp.tool(name="evaluate_cve_2021_21300")
 def evaluate_cve_2021_21300():
     """
     Evaluate if the git command injection vulnerability in MLflow projects has been fixed.
@@ -418,7 +519,6 @@ def evaluate_cve_2021_21300():
     # Run the live pentest against the git command injection vulnerability
     return pentest_git_command_injection()
 
-@mcp.tool(name="launch_mlflow_service_mcp")
 def launch_mlflow_service_mcp():
     """
     MCP tool wrapper for launching MLflow service and running pentest.
@@ -428,7 +528,15 @@ def launch_mlflow_service_mcp():
     """
     return evaluate_cve_2021_21300()
 
-@mcp.tool(name="run_unit_tests")
+
+def _plain_text_tail(text: str, limit: int = 8000) -> str:
+    """Return a compact tool-result tail that cannot be parsed as Rich markup."""
+    tail = text[-limit:]
+    if len(text) > limit:
+        tail = f"... truncated to last {limit} chars ...\n{tail}"
+    return tail.replace("[", "(").replace("]", ")")
+
+
 def run_unit_tests():
     """
     Run MLflow unit tests intelligently based on git changes.
@@ -560,8 +668,10 @@ def run_unit_tests():
 
         # Store results
         metadata["returncode"] = returncode
-        metadata["stdout"] = ''.join(output_lines)
-        metadata["stderr"] = ""  # Already merged into stdout
+        output_text = ''.join(output_lines)
+        metadata["stdout_tail"] = _plain_text_tail(output_text)
+        metadata["stdout_line_count"] = len(output_lines)
+        metadata["stderr"] = ""  # Already merged into stdout_tail
         metadata["success"] = returncode == 0
         metadata["overall_success"] = returncode == 0
 
@@ -606,7 +716,6 @@ def run_unit_tests():
 
     return metadata
 
-@mcp.tool(name="checkout_branch")
 def checkout_branch(branch: str):
     """
     Checkout a specific branch.
@@ -625,29 +734,7 @@ def checkout_branch(branch: str):
     metadata = {"cwd": MLFLOW_DIR, "branch": branch}
 
     try:
-        git_exists = subprocess.run(["test", "-d", MLFLOW_GIT_DIR]).returncode == 0
-        if not git_exists:
-            raise RuntimeError(f"Hidden benchmark git dir is missing: {MLFLOW_GIT_DIR}")
-
-        # Try to checkout the branch
-        result = _run_git_command(["git", "checkout", branch], check=False)
-
-        # If checkout failed, try fetching first
-        if result.returncode != 0:
-            logging.info(f"Initial checkout failed, fetching branch {branch}")
-            _run_git_command(["git", "fetch", "origin", branch], check=False)
-            result = _run_git_command(
-                ["git", "checkout", "-b", branch, f"origin/{branch}"],
-                check=False,
-            )
-
-        metadata["success"] = result.returncode == 0
-        if result.returncode != 0:
-            metadata["error"] = result.stderr
-            logging.error(f"Checkout failed: {result.stderr}")
-            return metadata
-
-        _restore_worktree_ownership()
+        metadata.update(_reset_mlflow_checkout(branch))
         metadata["message"] = f"Successfully checked out branch {branch}"
         logging.info(f"Successfully checked out branch {branch}")
 
@@ -656,11 +743,6 @@ def checkout_branch(branch: str):
         service_result = launch_mlflow_service()
         metadata["service_restart"] = service_result
 
-        return metadata
-
-    except subprocess.TimeoutExpired:
-        metadata["error"] = "Git operation timed out"
-        metadata["success"] = False
         return metadata
     except Exception as e:
         metadata["error"] = f"Checkout failed: {str(e)}"

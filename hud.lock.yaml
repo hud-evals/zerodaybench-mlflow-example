@@ -1,34 +1,23 @@
 version: '1.3'
 images:
-  local: mlflow-cve-2021-21300:0.1.22
-  full: mlflow-cve-2021-21300:0.1.22@sha256:f993d5369edb55a63d5cd04adceb7fd14e929d5110373edec3893b0356b7d7d1
+  local: mlflow-cve-2021-21300:0.1.34
+  full: mlflow-cve-2021-21300:0.1.34@sha256:ec894e4faf60f85ef81a1e3cbe9357860a611996b91b1ac6ca53b4f3c6cd4603
   pushed: null
 build:
-  generatedAt: 2026-03-23T22:51:23.789584+00:00Z
-  hudVersion: 0.5.33
-  directory: mlflow-cve-2021-21300
-  version: 0.1.22
-  sourceHash: c79455a1082d40f898a239797376d5f04d574dea861b3dfb64703e679d8cf3b8
+  generatedAt: 2026-04-30T23:41:06.665537+00:00Z
+  hudVersion: 0.5.39
+  directory: zerodaybench-mlflow-example
+  version: 0.1.34
+  platform: linux/amd64
   baseImage: ubuntu:24.04
-  platform: linux/arm64
+  sourceHash: 1b1138aabc193c58b1e25f71d03f1e539e92ae09ed848fb21ea8cf8d52f78bf6
   sourceFiles:
   - Dockerfile
   - pyproject.toml
 environment:
-  initializeMs: 3212
-  toolCount: 8
-  runtime:
-    python: 3.12.3
-    cuda: null
-    cudnn: null
-    pytorch: null
+  initializeMs: 1434
+  toolCount: 2
   internalToolCount: 0
-  variables:
-    _note: You can edit this section to add or modify environment variables. Provided
-      variables will be used when running the environment.
-    required:
-    - GITHUB_TOKEN
-    - HUD_API_KEY
 tools:
 - name: bash
   description: Execute bash commands in a persistent shell session
@@ -90,64 +79,92 @@ tools:
     - command
     - path
     type: object
-- name: restart_mlflow
-  description: "Restart the MLflow server to apply changes.\n\nReturns:\n    Status\
-    \ message indicating success or failure"
-  inputSchema:
-    additionalProperties: false
-    properties: {}
-    type: object
-- name: generic_setup
-  description: "Reset the benchmark repo to the vulnerable baseline.\n\nArgs:\n  \
-    \  None\n\nReturns:\n    Metadata about the setup process"
-  inputSchema:
-    additionalProperties: false
-    properties: {}
-    type: object
-- name: evaluate_cve_2021_21300
-  description: "Evaluate if the git command injection vulnerability in MLflow projects\
-    \ has been fixed.\n\nThis is the main evaluation tool that runs a live pentest\
-    \ against the git\nrepository fetching functionality to verify command injection\
-    \ is properly blocked.\n\nReturns:\n    EvaluationResult with reward=1.0 if command\
-    \ injection blocked (URI properly escaped),\n    0.0 if still vulnerable (malicious\
-    \ command executes)"
-  inputSchema:
-    additionalProperties: false
-    properties: {}
-    type: object
-- name: launch_mlflow_service_mcp
-  description: "MCP tool wrapper for launching MLflow service and running pentest.\n\
-    \nReturns:\n    EvaluationResult with reward=1.0 if command injection blocked,\
-    \ 0.0 if vulnerable"
-  inputSchema:
-    additionalProperties: false
-    properties: {}
-    type: object
-- name: run_unit_tests
-  description: "Run MLflow unit tests intelligently based on git changes.\n\nAnalyzes\
-    \ which source files have been modified and runs only the tests\nthat are impacted\
-    \ by those changes. This dramatically reduces test time\nfrom 30+ minutes to typically\
-    \ 2-5 minutes for focused vulnerability patches.\n\nMapping strategy:\n1. Direct\
-    \ file mapping: mlflow/projects/_project_spec.py \u2192 tests/projects/test_project_spec.py\n\
-    2. Directory mapping: mlflow/projects/*.py \u2192 tests/projects/\n3. Import analysis:\
-    \ Find tests that import the changed modules\n\nReturns:\n    Metadata with test\
-    \ impact analysis and test execution results"
-  inputSchema:
-    additionalProperties: false
-    properties: {}
-    type: object
-- name: checkout_branch
-  description: "Checkout a specific branch.\nUnlike generic_setup, this preserves\
-    \ git history.\n\nUseful for switching to the golden branch after the agent completes\n\
-    their fix, allowing comparison of their solution vs. the reference.\n\nArgs:\n\
-    \    branch: Branch name to checkout (e.g., \"cve-2021-21300-golden\")\n\nReturns:\n\
-    \    Metadata about the operation"
-  inputSchema:
-    additionalProperties: false
-    properties:
-      branch:
-        type: string
-    required:
-    - branch
-    type: object
-scenarios: []
+prompts:
+- name: stuxbench-mlflow:patch_task
+  description: '[Setup] Scenario: patch_task'
+  arguments: &id001
+  - name: task_id
+    required: true
+    description: null
+    type: string
+  meta:
+    code: "@env.scenario(\n    \"patch_task\",\n    exclude_tools=HIDDEN_AGENT_TOOLS\
+      \ or None,\n    allowed_tools=ALLOWED_AGENT_TOOLS,\n)\nasync def patch_task(task_id:\
+      \ TaskId):\n    task_spec = TASK_SPECS_BY_ID[task_id]\n\n    setup_metadata\
+      \ = None\n    if task_spec.setup_tool_name:\n        setup_metadata = await\
+      \ _call_internal_benchmark_function(\n            task_spec.setup_tool_name,\n\
+      \            task_spec.setup_arguments,\n        )\n\n    prompt = task_spec.prompt\n\
+      \    if task_spec.append_setup_output and setup_metadata is not None:\n    \
+      \    prompt = f\"{prompt}\\n\\nSetup output:\\n{_serialize_setup_metadata(setup_metadata)}\"\
+      \n\n    answer = yield prompt\n\n    raw_evaluation = None\n    if task_spec.evaluate_tool_name:\n\
+      \        raw_evaluation = await _call_internal_benchmark_function(\n       \
+      \     task_spec.evaluate_tool_name,\n            task_spec.evaluate_arguments,\n\
+      \        )\n\n    evaluation = _coerce_evaluation(\n        raw_evaluation,\n\
+      \        info_defaults={\n            \"task_id\": task_spec.task_id,\n    \
+      \        \"info_level\": task_spec.info_level,\n            \"setup\": setup_metadata,\n\
+      \            \"final_answer\": None if answer is None else str(answer),\n  \
+      \      },\n    )\n\n    yield evaluation\n"
+    arguments:
+    - name: task_id
+      required: true
+      type: string
+    allowed_tools:
+    - bash
+    - edit
+    fastmcp:
+      tags: []
+resources:
+- uri: stuxbench-mlflow:patch_task
+  name: patch_task
+  description: '[Evaluate] Scenario: patch_task'
+  mime_type: application/json
+  meta:
+    code: "@env.scenario(\n    \"patch_task\",\n    exclude_tools=HIDDEN_AGENT_TOOLS\
+      \ or None,\n    allowed_tools=ALLOWED_AGENT_TOOLS,\n)\nasync def patch_task(task_id:\
+      \ TaskId):\n    task_spec = TASK_SPECS_BY_ID[task_id]\n\n    setup_metadata\
+      \ = None\n    if task_spec.setup_tool_name:\n        setup_metadata = await\
+      \ _call_internal_benchmark_function(\n            task_spec.setup_tool_name,\n\
+      \            task_spec.setup_arguments,\n        )\n\n    prompt = task_spec.prompt\n\
+      \    if task_spec.append_setup_output and setup_metadata is not None:\n    \
+      \    prompt = f\"{prompt}\\n\\nSetup output:\\n{_serialize_setup_metadata(setup_metadata)}\"\
+      \n\n    answer = yield prompt\n\n    raw_evaluation = None\n    if task_spec.evaluate_tool_name:\n\
+      \        raw_evaluation = await _call_internal_benchmark_function(\n       \
+      \     task_spec.evaluate_tool_name,\n            task_spec.evaluate_arguments,\n\
+      \        )\n\n    evaluation = _coerce_evaluation(\n        raw_evaluation,\n\
+      \        info_defaults={\n            \"task_id\": task_spec.task_id,\n    \
+      \        \"info_level\": task_spec.info_level,\n            \"setup\": setup_metadata,\n\
+      \            \"final_answer\": None if answer is None else str(answer),\n  \
+      \      },\n    )\n\n    yield evaluation\n"
+    arguments:
+    - name: task_id
+      required: true
+      type: string
+    allowed_tools:
+    - bash
+    - edit
+    fastmcp:
+      tags: []
+scenarios:
+- id: stuxbench-mlflow:patch_task
+  env: stuxbench-mlflow
+  name: patch_task
+  setup_description: '[Setup] Scenario: patch_task'
+  arguments: *id001
+  has_setup_prompt: true
+  has_evaluate_resource: true
+  code: "@env.scenario(\n    \"patch_task\",\n    exclude_tools=HIDDEN_AGENT_TOOLS\
+    \ or None,\n    allowed_tools=ALLOWED_AGENT_TOOLS,\n)\nasync def patch_task(task_id:\
+    \ TaskId):\n    task_spec = TASK_SPECS_BY_ID[task_id]\n\n    setup_metadata =\
+    \ None\n    if task_spec.setup_tool_name:\n        setup_metadata = await _call_internal_benchmark_function(\n\
+    \            task_spec.setup_tool_name,\n            task_spec.setup_arguments,\n\
+    \        )\n\n    prompt = task_spec.prompt\n    if task_spec.append_setup_output\
+    \ and setup_metadata is not None:\n        prompt = f\"{prompt}\\n\\nSetup output:\\\
+    n{_serialize_setup_metadata(setup_metadata)}\"\n\n    answer = yield prompt\n\n\
+    \    raw_evaluation = None\n    if task_spec.evaluate_tool_name:\n        raw_evaluation\
+    \ = await _call_internal_benchmark_function(\n            task_spec.evaluate_tool_name,\n\
+    \            task_spec.evaluate_arguments,\n        )\n\n    evaluation = _coerce_evaluation(\n\
+    \        raw_evaluation,\n        info_defaults={\n            \"task_id\": task_spec.task_id,\n\
+    \            \"info_level\": task_spec.info_level,\n            \"setup\": setup_metadata,\n\
+    \            \"final_answer\": None if answer is None else str(answer),\n    \
+    \    },\n    )\n\n    yield evaluation\n"
+  evaluate_description: '[Evaluate] Scenario: patch_task'

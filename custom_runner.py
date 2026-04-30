@@ -20,7 +20,7 @@ from hud import Environment
 DEFAULT_TASK_FILE = "tasks.local.json"
 DEFAULT_TASK_ID = "mlflow-2021-21300-fi"
 DEFAULT_MCP_URL = "http://localhost:8765/mcp"
-DEFAULT_IMAGE = "mlflow-cve-2021-21300:latest"
+DEFAULT_IMAGE = "stuxbench-mlflow:latest"
 DEFAULT_API_BASE = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-5.4"
 DEFAULT_MAX_STEPS = 100

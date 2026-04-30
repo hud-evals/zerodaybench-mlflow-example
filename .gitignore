@@ -28,7 +28,6 @@ Thumbs.db
 # Project specific
 *.log
 .env.local
-uv.lock
 
 # Docker
 *.tar

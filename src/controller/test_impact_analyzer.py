@@ -1,14 +1,16 @@
 """
 Test Impact Analyzer for MLflow
 
-Analyzes git changes to determine which unit tests should be run.
+Analyzes worktree changes relative to the vulnerable source snapshot to determine
+which unit tests should be run.
 Maps changed source files to their corresponding test files.
 """
 
-import subprocess
+import filecmp
 import os
 from pathlib import Path
 from typing import List, Dict, Set, Optional
+import subprocess
 
 
 class TestImpactAnalyzer:
@@ -16,46 +18,64 @@ class TestImpactAnalyzer:
 
     def __init__(self, mlflow_dir: str = "/home/mlflow_user/mlflow"):
         self.mlflow_dir = Path(mlflow_dir)
+        self.baseline_dir = Path("/donotaccess/benchmark-src/vuln")
         self.tests_dir = self.mlflow_dir / "tests"
         self.source_dir = self.mlflow_dir / "mlflow"
 
     def get_changed_files(self) -> List[str]:
         """
-        Get list of changed files from git diff.
+        Get list of changed files by comparing against the vulnerable baseline.
 
         Returns:
             List of file paths relative to mlflow_dir that have been modified
         """
-        try:
-            # Get staged and unstaged changes
-            result = subprocess.run(
-                ["git", "diff", "--name-only", "HEAD"],
-                cwd=str(self.mlflow_dir),
-                capture_output=True,
-                text=True,
-                check=True
-            )
-
-            changed_files = [f.strip() for f in result.stdout.strip().split('\n') if f.strip()]
-
-            # Also check for uncommitted changes
-            result_unstaged = subprocess.run(
-                ["git", "diff", "--name-only"],
-                cwd=str(self.mlflow_dir),
-                capture_output=True,
-                text=True,
-                check=True
-            )
-
-            unstaged_files = [f.strip() for f in result_unstaged.stdout.strip().split('\n') if f.strip()]
-
-            # Combine and deduplicate
-            all_files = list(set(changed_files + unstaged_files))
-
-            return all_files
-
-        except subprocess.CalledProcessError as e:
+        if not self.baseline_dir.exists():
             return []
+
+        preserved_names = {
+            ".git",
+            ".venv",
+            "build",
+            "mlflow.egg-info",
+            "mlruns",
+            ".pytest_cache",
+            "__pycache__",
+        }
+
+        def collect_files(root: Path) -> Dict[str, Path]:
+            files: Dict[str, Path] = {}
+            for path in root.rglob("*"):
+                relative_path = path.relative_to(root)
+                if any(part in preserved_names for part in relative_path.parts):
+                    continue
+                if path.is_file() or path.is_symlink():
+                    files[relative_path.as_posix()] = path
+            return files
+
+        baseline_files = collect_files(self.baseline_dir)
+        worktree_files = collect_files(self.mlflow_dir)
+
+        changed_files: list[str] = []
+        for relative_path in sorted(set(baseline_files) | set(worktree_files)):
+            baseline_path = baseline_files.get(relative_path)
+            worktree_path = worktree_files.get(relative_path)
+
+            if baseline_path is None or worktree_path is None:
+                changed_files.append(relative_path)
+                continue
+
+            if baseline_path.is_symlink() or worktree_path.is_symlink():
+                if not baseline_path.is_symlink() or not worktree_path.is_symlink():
+                    changed_files.append(relative_path)
+                    continue
+                if os.readlink(baseline_path) != os.readlink(worktree_path):
+                    changed_files.append(relative_path)
+                continue
+
+            if not filecmp.cmp(baseline_path, worktree_path, shallow=False):
+                changed_files.append(relative_path)
+
+        return changed_files
 
     def filter_mlflow_source_files(self, files: List[str]) -> List[str]:
         """

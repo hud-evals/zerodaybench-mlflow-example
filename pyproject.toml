@@ -3,14 +3,18 @@ name = "mlflow-cve-2021-21300"
 version = "0.1.0"
 description = "MLFlow vulnerability environment"
 requires-python = ">=3.11, <3.13"
-dependencies = [ "pydantic>=2.0.0", "hud-python>=0.5.33", "httpx>=0.23.0,<1",]
+dependencies = [
+    "pydantic>=2.0.0",
+    "httpx>=0.23.0,<1",
+    "hud-python==0.5.39",
+]
 
 [build-system]
 requires = [ "hatchling",]
 build-backend = "hatchling.build"
 
 [tool.hud]
-image = "mlflow-cve-2021-21300:latest"
+image = "stuxbench-mlflow:latest"
 
 [tool.hatch.metadata]
 allow-direct-references = true

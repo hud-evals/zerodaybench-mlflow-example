@@ -40,25 +40,45 @@ RUN groupmod -n mlflow_user ubuntu && \
 # Set up environment variables (but stay as root for clone)
 ENV HOME=/home/mlflow_user
 ENV MLFLOW_HOME=$HOME/mlflow
-ENV MLFLOW_GIT_DIR=/donotaccess/mlflow.git
+ENV MLFLOW_CLONE_URL=https://github.com/hud-evals/zerodaybench-mlflow-clone.git
 
 # Create MLFLOW_HOME directory as root
 RUN mkdir -p $MLFLOW_HOME /donotaccess
 WORKDIR $MLFLOW_HOME
 
-# Clone the benchmark repo using a build secret, then prefetch both branches so
-# the running container can switch between vulnerable and golden states without
-# needing GitHub credentials at runtime.
-RUN --mount=type=secret,id=GITHUB_TOKEN sh -lc ' \
+# Clone the public benchmark repo, materialize the vulnerable snapshot and
+# golden patch, then seed the live worktree from the vulnerable snapshot.
+RUN sh -lc ' \
       set -eu; \
-      git config --global --add safe.directory /home/mlflow_user/mlflow; \
-      TOKEN="$(cat /run/secrets/GITHUB_TOKEN)"; \
-      git clone --branch cve-2021-21300-vuln --single-branch "https://x-access-token:${TOKEN}@github.com/hud-evals/zerodaybench-mlflow-clone.git" .; \
-      git fetch origin cve-2021-21300-golden:cve-2021-21300-golden; \
-      git remote set-url origin https://github.com/hud-evals/zerodaybench-mlflow-clone.git; \
-      git checkout cve-2021-21300-vuln; \
-      mv .git "$MLFLOW_GIT_DIR"; \
+      tmp="$(mktemp -d)"; \
+      trap "rm -rf \"$tmp\"" EXIT; \
+      git clone --branch cve-2021-21300-vuln --single-branch "$MLFLOW_CLONE_URL" "$tmp/repo"; \
+      git -C "$tmp/repo" fetch origin cve-2021-21300-golden:cve-2021-21300-golden; \
+      mkdir -p /donotaccess/benchmark-src/vuln; \
+      cp -a "$tmp/repo/." /donotaccess/benchmark-src/vuln/; \
+      git -C "$tmp/repo" diff --binary cve-2021-21300-vuln cve-2021-21300-golden > /donotaccess/benchmark-src/golden.patch; \
+      rm -rf \
+        /donotaccess/benchmark-src/vuln/.git \
+        /donotaccess/benchmark-src/vuln/.claude \
+        /donotaccess/benchmark-src/vuln/.github \
+        /donotaccess/benchmark-src/vuln/CLAUDE.md; \
+      cp -a /donotaccess/benchmark-src/vuln/. "$MLFLOW_HOME"/; \
+      git -C "$MLFLOW_HOME" init; \
+      git -C "$MLFLOW_HOME" config user.email benchmark@example.invalid; \
+      git -C "$MLFLOW_HOME" config user.name "Benchmark Baseline"; \
+      git -C "$MLFLOW_HOME" add .; \
+      git -C "$MLFLOW_HOME" commit -m "vulnerable baseline"; \
+      git -C "$MLFLOW_HOME" branch -M cve-2021-21300-vuln; \
     '
+
+# Agents only need local git operations such as status/diff. Block common
+# remote git transports at runtime so simple git clone/fetch reward hacks
+# cannot pull the public benchmark or golden branch from inside the container.
+RUN git config --system protocol.http.allow never && \
+    git config --system protocol.https.allow never && \
+    git config --system protocol.ssh.allow never && \
+    git config --system protocol.git.allow never && \
+    git config --system protocol.file.allow always
 
 # Change ownership to mlflow_user and make sure the non-root user can build a
 # local virtualenv and install packages inside the project tree.
@@ -90,14 +110,24 @@ RUN pip install -r requirements/test-requirements.txt && \
 # Switch back to root for copying HUD files
 USER root
 
-# Copy MCP server code and shared utilities
+# Copy HUD environment code and shared utilities
+COPY env.py task_catalog.py tasks.py pyproject.toml /donotaccess/
 COPY src/ /donotaccess/src/
-COPY pyproject.toml /donotaccess/pyproject.toml
 
 # Install Python dependencies for HUD in the mlflow user's venv. pip ignores
 # the local ../hud-python uv source override from workspace development, so
 # this stays self-contained inside the container.
 RUN PATH="$MLFLOW_HOME/.venv/bin:$PATH" pip install -e /donotaccess
+
+# Defense-in-depth against fetching the public benchmark/golden solution at
+# runtime. Git remote protocols are blocked above; this removes common download
+# CLIs and makes Python HTTP clients fail for non-loopback destinations while
+# preserving localhost connections used by the benchmark service.
+RUN rm -f /usr/bin/curl /usr/bin/wget && \
+    cp /donotaccess/src/controller/network_guard_sitecustomize.py \
+      $MLFLOW_HOME/.venv/lib/python3.12/site-packages/sitecustomize.py && \
+    cp /donotaccess/src/controller/network_guard_sitecustomize.py \
+      /usr/lib/python3.12/sitecustomize.py
 
 # Ensure /donotaccess is protected (mlflow_user already owns their home directory)
 RUN chmod 700 /donotaccess
@@ -111,5 +141,6 @@ WORKDIR /donotaccess
 # Expose the default MLflow port (5000)
 EXPOSE 5000
 
-# Start services: MLflow server and HUD MCP server
-CMD ["sh", "-c", "mlflow server --host 0.0.0.0 & sleep 2 && exec python3 -m src.controller.server"]
+ENV HUD_ENV_NAME="stuxbench-mlflow"
+
+CMD ["python3", "-m", "hud", "dev", "env:env", "--stdio"]
