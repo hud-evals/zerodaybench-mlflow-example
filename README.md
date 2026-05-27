@@ -5,7 +5,7 @@ CVE-2021-21300 command injection task.
 
 ## Requirements
 
-- Docker or OrbStack
+- Docker
 - `uv`
 - HUD CLI credentials
 - a model provider key if you want to run model-based evals, for example
