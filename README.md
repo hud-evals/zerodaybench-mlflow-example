@@ -1,4 +1,4 @@
-# Stuxbench MLflow CVE-2021-21300
+# Zerodaybench MLflow CVE-2021-21300
 
 This repo contains the HUD v5 environment and taskset for the MLflow
 CVE-2021-21300 command injection task.
